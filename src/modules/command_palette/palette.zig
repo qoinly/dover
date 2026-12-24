@@ -245,9 +245,9 @@ fn request_row(f: *Frame, app: *App, e: *const State.Entry, match: ?search.Match
 
     const has_ctx = if (match) |m| m.where == .content else false;
     var name_kids: std.ArrayList(*Node) = .empty;
-    name_kids.append(f.arena, hl(f, e.name, name_pos, q.len, 13, fg, false, false)) catch {};
+    name_kids.append(f.arena, hl(f.theme, e.name, name_pos, q.len, 13, fg, false, false)) catch {};
     if (match) |m| if (m.where == .content) name_kids.append(f.arena, context_line(f, m, q.len)) catch {};
-    const name_col = zigui.col(.{ .grow = 1, .gap = .{ .px = 2 } }, name_kids.toOwnedSlice(f.arena) catch &.{});
+    const name_col = zigui.col(.{ .grow = 1, .min_width = 0, .gap = .{ .px = 2 } }, name_kids.toOwnedSlice(f.arena) catch &.{});
 
     const pin_btn = zigui.row(.{
         .width = 24,
@@ -274,25 +274,29 @@ fn request_row(f: *Frame, app: *App, e: *const State.Entry, match: ?search.Match
         method,
         name_col,
         ws_badge(f, app, e),
-        hl(f, e.url, url_pos, q.len, 11, null, true, true),
+        hl(f.theme, e.url, url_pos, q.len, 11, null, true, true),
         pin_btn,
     });
 }
 
-// Text with the matched span boxed. `pos` null renders plain (and truncates to one line). A null
-// color + muted defers to the theme's muted foreground.
-fn hl(f: *Frame, text: []const u8, pos: ?usize, qlen: usize, size: f32, color: ?zigui.Rgba, muted: bool, mono: bool) *Node {
+// Text with the matched span boxed, always one line. `pos` null renders plain. A null color +
+// muted defers to the theme's muted foreground. Past the width the text after the match is cut
+// first, then the text before it, so the match stays in view.
+fn hl(t: *const zigui.Theme, text: []const u8, pos: ?usize, qlen: usize, size: f32, color: ?zigui.Rgba, muted: bool, mono: bool) *Node {
     const fam: []const u8 = if (mono) fonts.mono else "";
     if (pos == null) return zigui.text(text, .{ .size = size, .color = color, .muted = muted, .font_family = fam, .truncate = true });
-    const t = f.theme;
     const p = pos.?;
     const end = @min(p + qlen, text.len);
-    return zigui.row(.{ .cross = .center }, &.{
-        zigui.text(text[0..p], .{ .size = size, .color = color, .muted = muted, .font_family = fam }),
-        zigui.row(.{ .bg = t.primary, .radius = 3, .pad = .{ .px = 2 } }, &.{
-            zigui.text(text[p..end], .{ .size = size, .color = t.primary_foreground, .weight = .semi_bold, .font_family = fam }),
+    return zigui.row(.{ .cross = .center, .min_width = 0, .clip = true }, &.{
+        zigui.row(.{ .cross = .center, .shrink = 0.01, .min_width = 0 }, &.{
+            zigui.text(text[0..p], .{ .size = size, .color = color, .muted = muted, .font_family = fam, .truncate = true }),
         }),
-        zigui.text(text[end..], .{ .size = size, .color = color, .muted = muted, .font_family = fam }),
+        zigui.row(.{ .bg = t.primary, .radius = 3, .pad = .{ .px = 2 }, .shrink = 0 }, &.{
+            zigui.text(text[p..end], .{ .size = size, .color = t.primary_foreground, .weight = .semi_bold, .font_family = fam, .truncate = true }),
+        }),
+        zigui.row(.{ .cross = .center, .min_width = 0 }, &.{
+            zigui.text(text[end..], .{ .size = size, .color = color, .muted = muted, .font_family = fam, .truncate = true }),
+        }),
     });
 }
 
@@ -307,7 +311,7 @@ fn context_line(f: *Frame, m: search.Match, qlen: usize) *Node {
     var kids: std.ArrayList(*Node) = .empty;
     kids.append(f.arena, label_pill(f, m.label)) catch {};
     if (start > 0) kids.append(f.arena, zigui.text("\u{2026}", .{ .size = 11, .muted = true })) catch {};
-    kids.append(f.arena, hl(f, clean, m.pos - start, qlen, 11, null, true, false)) catch {};
+    kids.append(f.arena, hl(f.theme, clean, m.pos - start, qlen, 11, null, true, false)) catch {};
     if (end < m.text.len) kids.append(f.arena, zigui.text("\u{2026}", .{ .size = 11, .muted = true })) catch {};
     return zigui.row(.{ .cross = .center, .gap = .{ .px = 5 } }, kids.toOwnedSlice(f.arena) catch &.{});
 }
@@ -580,4 +584,38 @@ const is_touch = @import("builtin").abi.isAndroid() or @import("builtin").os.tag
 fn close(app: *App) void {
     app.palette.open = false;
     app.palette.free_index(app.sys.gpa);
+}
+
+fn expect_one_line(l: *const zigui.testing.Layout, width: f32, match: []const u8) !void {
+    const line = 13 * 1.25; // a 13 pt line in a fontless test layout
+    var saw_match = false;
+    for (l.rects.items) |r| {
+        if (!std.mem.eql(u8, r.kind, "text")) continue;
+        try std.testing.expect(r.h <= line);
+        if (std.mem.eql(u8, r.text, match)) {
+            saw_match = true;
+            try std.testing.expect(r.w > 0);
+            try std.testing.expect(r.x + r.w <= width);
+        }
+    }
+    try std.testing.expect(saw_match);
+    try std.testing.expect(l.rects.items[0].h <= line + 4);
+}
+
+test "a highlighted name too long for its row stays on one line with the match in view" {
+    var l = zigui.testing.Layout.init(std.testing.allocator, 200, 100);
+    defer l.deinit();
+    l.begin(null);
+    const name = "V2 - Inquiry Status Transfer Domestic";
+    try l.layout(zigui.row(.{ .cross = .center }, &.{
+        zigui.col(.{ .grow = 1, .min_width = 0 }, &.{hl(&l.theme, name, 5, 3, 13, null, false, false)}),
+    }));
+    try expect_one_line(&l, 200, "Inq");
+
+    l.begin(null);
+    const late = "Inquiry - Disburse Status Callback Retry";
+    try l.layout(zigui.row(.{ .cross = .center }, &.{
+        zigui.col(.{ .grow = 1, .min_width = 0 }, &.{hl(&l.theme, late, 35, 5, 13, null, false, false)}),
+    }));
+    try expect_one_line(&l, 200, "Retry");
 }
