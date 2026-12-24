@@ -30,7 +30,7 @@ const REVEAL_S: f64 = 0.22;
 
 // The one card mid expand/collapse (a tap animates only the card it hits). t0 < 0 means
 // "stamp on the next frame": the tap handler has no clock, the view does.
-var rev_id: [48]u8 = undefined;
+var rev_id: [64]u8 = undefined; // ids.SAFE_MAX
 var rev_len: usize = 0;
 var rev_t0: f64 = 0;
 

@@ -23,9 +23,9 @@ const NAME_ALERT_ID: u32 = 7020; // and 7021: the iOS alert's clear swaps its ed
 const ENV_MAX = 32;
 
 // The variant shown, kept per scope: another scope opens at its defaults.
-var shown_scope: [ids.MAX]u8 = undefined;
+var shown_scope: [ids.SAFE_MAX]u8 = undefined;
 var shown_scope_len: usize = 0;
-var shown_variant: [ids.MAX]u8 = undefined;
+var shown_variant: [ids.SAFE_MAX]u8 = undefined;
 var shown_variant_len: usize = 0;
 
 // Kept by row position, so they start over whenever the variant shown changes.
@@ -79,7 +79,7 @@ pub fn view(f: *Frame, app: *App, scope_type: model.Scope, scope_id: []const u8)
     return zigui.col(.{}, kids.toOwnedSlice(f.arena) catch &.{});
 }
 
-const Pick = struct { app: *App, id: [ids.MAX]u8 = undefined, len: usize = 0 };
+const Pick = struct { app: *App, id: [ids.SAFE_MAX]u8 = undefined, len: usize = 0 };
 
 fn pick_variant(ctx: ?*anyopaque) void {
     const p: *Pick = @ptrCast(@alignCast(ctx.?));
@@ -119,7 +119,7 @@ fn variant_section(f: *Frame, app: *App, out: *std.ArrayList(*Node), scope_type:
     out.append(f.arena, zigui.adaptive.section_note("A variant is another set of values for this scope, picked when you send.")) catch {};
 }
 
-const EnvRef = struct { app: *App, id: [ids.MAX]u8 = undefined, len: usize = 0 };
+const EnvRef = struct { app: *App, id: [ids.SAFE_MAX]u8 = undefined, len: usize = 0 };
 
 fn toggle_env(ctx: ?*anyopaque) void {
     const r: *EnvRef = @ptrCast(@alignCast(ctx.?));
@@ -180,7 +180,7 @@ fn variant_settings(f: *Frame, app: *App, out: *std.ArrayList(*Node)) void {
     out.append(f.arena, zigui.adaptive.list_section(.{ .divider_inset = env_screen.ROW_EDGE }, acts.items)) catch {};
 }
 
-const AddRef = struct { app: *App, scope_type: model.Scope, scope_id: [ids.MAX]u8 = undefined, len: usize = 0 };
+const AddRef = struct { app: *App, scope_type: model.Scope, scope_id: [ids.SAFE_MAX]u8 = undefined, len: usize = 0 };
 
 fn add_variable(ctx: ?*anyopaque) void {
     const r: *AddRef = @ptrCast(@alignCast(ctx.?));

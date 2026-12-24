@@ -23,7 +23,7 @@ const ROOM: usize = 16 << 10;
 // minified body can multiply it.
 const PRETTY_MAX: usize = 2 * model.ResponseRecord.BODY_CAP;
 pub const MAX_KV = 16; // rows per params/headers/form table
-const KV_ID_CAP = 32;
+const KV_ID_CAP = 64; // ids.SAFE_MAX, the longest id the store takes: a Dover Legacy id (a UUID) is longer than one Dover mints
 
 // A single editable key-value row (a params/headers/form entry). key + value are
 // real text_inputs; enabled is a toggle. `id` is kept so a save preserves the

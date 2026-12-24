@@ -25,7 +25,7 @@ const Row = var_rows.Row;
 
 pub const State = struct {
     open: bool = false,
-    sel: [ids.MAX]u8 = undefined, // selected environment id
+    sel: [ids.SAFE_MAX]u8 = undefined, // selected environment id
     sel_len: usize = 0,
     scroll: zigui.ScrollState = .{}, // variable grid scroll
     // Editing buffer for the selected environment (loaded lazily, flushed on blur /
@@ -34,7 +34,7 @@ pub const State = struct {
     name: zigui.TextField = .{},
     rows: [MAX_ROWS]Row = undefined,
     row_count: usize = 0,
-    loaded: [ids.MAX]u8 = undefined, // which env's buffer is loaded
+    loaded: [ids.SAFE_MAX]u8 = undefined, // which env's buffer is loaded
     loaded_len: usize = 0,
     focused: u32 = 0, // focused cell id (0 = none)
     rev: u64 = 0, // app.vars_rev() the buffer was read at

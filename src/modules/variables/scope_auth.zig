@@ -29,7 +29,7 @@ const MONO = fonts.mono;
 
 pub const State = struct {
     level: model.Scope = .collection,
-    id: [ids.MAX]u8 = undefined,
+    id: [ids.SAFE_MAX]u8 = undefined,
     id_len: usize = 0,
     kind: model.Auth.Kind = .inherit,
     token: zigui.TextField = .{},
