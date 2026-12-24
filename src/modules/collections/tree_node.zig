@@ -67,7 +67,7 @@ pub const CtxPool = ctx_pool.CtxPool(Slot);
 
 const Slot = struct {
     app: *App,
-    id_buf: [ids.MAX]u8,
+    id_buf: [ids.SAFE_MAX]u8,
     id_len: u8,
     action: Action,
     kind: SidebarKind,
@@ -75,19 +75,23 @@ const Slot = struct {
     fn id(self: *const Slot) []const u8 {
         return self.id_buf[0..self.id_len];
     }
+
+    fn set_id(self: *Slot, row_id: []const u8) void {
+        std.debug.assert(row_id.len <= self.id_buf.len);
+        const n: u8 = @intCast(@min(row_id.len, self.id_buf.len));
+        @memcpy(self.id_buf[0..n], row_id[0..n]);
+        self.id_len = n;
+        std.debug.assert(n <= self.id_buf.len);
+    }
 };
 
 // The row's context, or null when no slot could be had: the row then takes no click.
 fn slot(app: *App, row_id: []const u8, action: Action, kind: SidebarKind) ?*Slot {
     const c = app.tree_ctx.next(app.sys.gpa) orelse return null;
-    const n: u8 = @intCast(@min(row_id.len, ids.MAX));
     c.app = app;
-    @memcpy(c.id_buf[0..n], row_id[0..n]);
-    c.id_len = n;
+    c.set_id(row_id);
     c.action = action;
     c.kind = kind;
-    std.debug.assert(c.id().len == n);
-    std.debug.assert(n <= ids.MAX);
     return c;
 }
 
@@ -551,4 +555,11 @@ fn sp(w: f32) *Node {
 
 fn append(list: *std.ArrayList(*Node), f: *Frame, n: *Node) void {
     list.append(f.arena, n) catch {};
+}
+
+test "a row keeps a Dover Legacy id whole, so its collection still opens" {
+    const legacy = "019e2eef-fcd1-741e-b5d8-32857f9ec584";
+    var c: Slot = undefined;
+    c.set_id(legacy);
+    try std.testing.expectEqualStrings(legacy, c.id());
 }

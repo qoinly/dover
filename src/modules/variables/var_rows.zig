@@ -9,7 +9,7 @@ const VarStore = @import("../../store/VarStore.zig");
 // text no longer hashes to `base`), never because it differs from what the store now holds.
 
 pub const Row = struct {
-    id: [ids.MAX]u8 = undefined,
+    id: [ids.SAFE_MAX]u8 = undefined,
     id_len: usize = 0,
     key: zigui.TextField = .{},
     value: zigui.TextField = .{},

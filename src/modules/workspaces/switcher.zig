@@ -114,7 +114,7 @@ pub fn create(app: *App) void {
     const repo = app.registry.repo.slice();
     // create() marks the new one active, but the switch below still has the open one's tabs
     // and responses to put away under its own id.
-    var was_buf: [ids.MAX]u8 = undefined;
+    var was_buf: [ids.SAFE_MAX]u8 = undefined;
     const was_id = app.registry.active_id.slice();
     const was_len = @min(was_id.len, was_buf.len);
     @memcpy(was_buf[0..was_len], was_id[0..was_len]);

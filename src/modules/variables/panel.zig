@@ -41,9 +41,9 @@ pub const State = struct {
     rev: u64 = 0, // app.vars_rev() the rows were read at
     file: u64 = 0, // the store's file (VarStore.file_id) the rows were read from
     loaded_type: model.Scope = .workspace,
-    loaded_id: [ids.MAX]u8 = undefined,
+    loaded_id: [ids.SAFE_MAX]u8 = undefined,
     loaded_id_len: usize = 0,
-    loaded_variant: [ids.MAX]u8 = undefined,
+    loaded_variant: [ids.SAFE_MAX]u8 = undefined,
     loaded_variant_len: usize = 0,
 
     fn loaded_scope(self: *const State) []const u8 {
@@ -210,7 +210,7 @@ fn env_binding(f: *Frame, app: *App, tab: model.Tab) *Node {
     });
 }
 
-const EnvRef = struct { app: *App, id: [ids.MAX]u8 = undefined, len: usize = 0 };
+const EnvRef = struct { app: *App, id: [ids.SAFE_MAX]u8 = undefined, len: usize = 0 };
 fn env_check(f: *Frame, app: *App, env: model.Environment, bound: bool) *Node {
     const t = f.theme;
     const er = f.arena.create(EnvRef) catch return zigui.col(.{}, &.{});
