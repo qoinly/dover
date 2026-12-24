@@ -1,11 +1,32 @@
-# Dover
+<p align="center">
+  <a href="https://usedover.app">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/logo/lockup-on-dark.svg">
+      <img src="assets/logo/lockup-on-light.svg" alt="Dover" height="72">
+    </picture>
+  </a>
+</p>
+
+<p align="center">An API client with no browser inside.</p>
+
+<p align="center">
+  <a href="https://github.com/qoinly/dover/tags"><img src="https://img.shields.io/github/v/tag/qoinly/dover?sort=semver&label=release" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="License: AGPL-3.0"></a>
+  <a href="https://ziglang.org/download/"><img src="https://img.shields.io/badge/zig-0.17.1-f7a41d" alt="Zig 0.17.1"></a>
+</p>
+
+<p align="center">
+  <a href="https://usedover.app/download">Download</a> ·
+  <a href="https://usedover.app/docs">Docs</a> ·
+  <a href="https://usedover.app/changelog">Changelog</a>
+</p>
 
 Dover is an API client for HTTP, gRPC, GraphQL, WebSocket and Server-Sent Events. It is a native
 app written in Zig: a few MB to download, quick to start, and light on memory and battery. Your
 collections are plain files on your machine, and Dover works offline.
 
-Download it from [usedover.app](https://usedover.app). It runs on macOS, Windows, Linux, iOS and
-Android.
+Download it from [usedover.app](https://usedover.app) for macOS, Windows and Linux. Android is in
+beta, and iOS is coming soon.
 
 ## What it does
 
