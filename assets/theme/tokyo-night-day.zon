@@ -1,0 +1,41 @@
+.{
+    // Tokyo Night Day (light), after folke/tokyonight.nvim (Apache-2.0). Accents are deepened
+    // and cards lifted off the page so text and controls hold WCAG AA contrast on the pale
+    // background.
+    .id = "tokyo-night-day",
+    .name = "Tokyo Night Day",
+    .appearance = .light,
+    .radius = 8.0,
+    .colors = .{
+        .background = 0xe1e2e7,
+        .foreground = 0x343b58,
+        .card = 0xf4f5f8,
+        .card_foreground = 0x343b58,
+        .popover = 0xf4f5f8,
+        .popover_foreground = 0x343b58,
+        .primary = 0x2a6fd6,
+        .primary_foreground = 0xffffff,
+        .secondary = 0xcfd2e0,
+        .secondary_foreground = 0x343b58,
+        .muted = 0xcfd2e0,
+        .muted_foreground = 0x4f5d99,
+        .accent = 0xcfd2e0,
+        .accent_foreground = 0x343b58,
+        .destructive = 0xbc1a4c,
+        .destructive_foreground = 0xffffff,
+        .success = 0x485f2e,
+        .success_foreground = 0xffffff,
+        .border = 0xb4b9cc,
+        .input = 0xa8aec4,
+        .ring = 0x2a6fd6,
+    },
+    // Tokyo Night Day: magenta, blue, cyan, green, orange, red.
+    .accents = .{
+        .mauve = 0x9854f1,
+        .blue = 0x2e7de9,
+        .sky = 0x007197,
+        .green = 0x587539,
+        .peach = 0xb15c00,
+        .red = 0xf52a65,
+    },
+}

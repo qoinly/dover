@@ -1,0 +1,4 @@
+testdata/update/** -text
+# Read by shell on every runner, Windows included.
+*.sh text eol=lf
+scripts/notices.txt text eol=lf

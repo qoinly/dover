@@ -1,0 +1,4 @@
+curl -N --request {{method}} \
+  --url {{url}}{{#headers}} \
+  --header '{{name}}: {{value}}'{{/headers}}{{#has_body}} \
+  --data '{{body}}'{{/has_body}}

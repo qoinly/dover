@@ -1,0 +1,5 @@
+grpcurl{{#plaintext}} -plaintext{{/plaintext}}{{#has_proto}} \
+  -proto {{proto}}{{/has_proto}}{{#headers}} \
+  -H '{{name}}: {{value}}'{{/headers}}{{#has_body}} \
+  -d '{{body}}'{{/has_body}} \
+  {{host}} {{symbol}}

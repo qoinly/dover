@@ -1,0 +1,13 @@
+import Foundation
+
+var request = URLRequest(url: URL(string: "{{url}}")!)
+request.httpMethod = "{{method}}"
+{{#headers}}request.addValue("{{value}}", forHTTPHeaderField: "{{name}}")
+{{/headers}}{{#has_body}}request.httpBody = "{{body}}".data(using: .utf8)
+{{/has_body}}
+let task = URLSession.shared.dataTask(with: request) { data, response, error in
+    if let data = data {
+        print(String(data: data, encoding: .utf8) ?? "")
+    }
+}
+task.resume()

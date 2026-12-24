@@ -1,0 +1,527 @@
+name: release
+
+# Triggered by a version tag:
+# - the free dov CLI for each platform, attached to the release with the license notices from
+#   scripts/notices.txt, uploaded to R2 with its part of the cli draft (a clean tag only), and its
+#   Docker image;
+# - Dover Community for Linux, macOS and Windows, uploaded to R2 with its part of the update feed's
+#   draft.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+# The repository variable MAC_SIGNING=adhoc signs the Mac builds ad hoc, with no notarization,
+# until the Developer ID is ready. Unset, the Mac jobs need the Developer ID and notary secrets.
+# The Windows app is built but not uploaded and not in the draft unless WINDOWS_RELEASE=on. The
+# Windows dov is attached to the release only with WINDOWS_DOV_RELEASE=on: install.ps1 takes only a
+# signed dov.exe, so it waits for the code signing certificate.
+env:
+  MAC_SIGNING: ${{ vars.MAC_SIGNING }}
+  WINDOWS_RELEASE: ${{ vars.WINDOWS_RELEASE }}
+
+jobs:
+  # A release tag sits on main; the jobs that build start only after this check.
+  on-main:
+    name: tag on main
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+  binaries:
+    name: dov ${{ matrix.platform }}
+    needs: on-main
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-linux-musl, platform: linux-x86_64 }
+          - { os: ubuntu-latest, target: aarch64-linux-musl, platform: linux-aarch64 }
+          - { os: macos-latest, target: aarch64-macos.12.0, platform: macos-aarch64 }
+          - { os: macos-latest, target: x86_64-macos.12.0, platform: macos-x86_64 }
+          - { os: windows-latest, target: x86_64-windows, platform: windows-x86_64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # v2: v1 looks for the tarball names Zig used before 0.14.1, so it cannot fetch 0.17.1.
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+          # No build cache: a tag's run can't read an earlier tag's, so it would only fill the quota.
+          use-cache: false
+      - name: Build
+        run: zig build runner-dist -Doptimize=ReleaseSmall -Dtarget=${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          # dov-<version>-<platform>, the name the install scripts look for.
+          dir="dov-${GITHUB_REF_NAME#v}-${{ matrix.platform }}"
+          mkdir "$dir"
+          bin=zig-out/bin/dov
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          cp "$bin" "$dir/"
+          while IFS= read -r f; do if [ -n "$f" ]; then cp -R "$f" "$dir/"; fi; done < scripts/notices.txt
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a -tzip "$dir.zip" "$dir" >/dev/null
+            echo "ASSET=$dir.zip" >> "$GITHUB_ENV"
+          else
+            tar -czf "$dir.tar.gz" "$dir"
+            echo "ASSET=$dir.tar.gz" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: run-dov-${{ matrix.platform }}
+          path: ${{ env.ASSET }}
+          if-no-files-found: error
+          retention-days: 1
+
+  # Attaches the dov archives to the GitHub release: for a clean tag the ones cli-publish signed,
+  # for a prerelease the binaries job's own. The only job with a write token for the repository,
+  # so it runs no build code: no checkout, no zig.
+  release-assets:
+    name: release assets
+    needs: [binaries, cli-publish]
+    if: ${{ !cancelled() && needs.binaries.result == 'success' && (needs.cli-publish.result == 'success' || contains(github.ref_name, '-')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ contains(github.ref_name, '-') && 'run-dov-*' || 'cli-dov-*' }}
+          merge-multiple: true
+          path: assets
+      # cli-publish has no Windows build until it can sign one, so a clean tag takes the binaries
+      # job's, only with WINDOWS_DOV_RELEASE=on.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !contains(github.ref_name, '-') && vars.WINDOWS_DOV_RELEASE == 'on' }}
+        with:
+          name: run-dov-windows-x86_64
+          path: assets
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          files: assets/*
+
+  # The dov archives the install scripts on usedover.app read: on macOS signed with the Developer ID
+  # and notarized, then every platform's uploaded to R2 with its part of the cli draft. Like
+  # app-publish it runs only scripts/ci-*.sh, never zig, and only for a clean tag. Windows joins
+  # once the code-signing certificate signs dov.exe here: install.ps1 accepts only a signed one, so
+  # the list doesn't offer an unsigned build nothing could install.
+  cli-publish:
+    name: publish dov ${{ matrix.platform }}
+    needs: binaries
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ${{ matrix.os }}
+    environment: release
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: ubuntu-latest, platform: linux-x86_64, ext: tar.gz }
+          - { os: ubuntu-latest, platform: linux-aarch64, ext: tar.gz }
+          - { os: macos-latest, platform: macos-aarch64, ext: tar.gz }
+          - { os: macos-latest, platform: macos-x86_64, ext: tar.gz }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Version and build number
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-release-env.sh "$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: run-dov-${{ matrix.platform }}
+          path: dist
+      - name: Developer ID keychain
+        if: runner.os == 'macOS' && vars.MAC_SIGNING != 'adhoc'
+        shell: bash
+        env:
+          P12: ${{ secrets.APPLE_DEVID_P12 }}
+          P12_PASSWORD: ${{ secrets.APPLE_DEVID_P12_PASSWORD }}
+        run: scripts/ci-mac-keychain.sh >> "$GITHUB_ENV"
+      - name: Sign dov
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          API_KEY: ${{ secrets.ASC_API_KEY_P8 }}
+          API_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          API_ISSUER: ${{ secrets.ASC_ISSUER_ID }}
+        run: scripts/ci-mac-sign-cli.sh "dov-$VERSION-${{ matrix.platform }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-dov-${{ matrix.platform }}
+          path: dist/dov-${{ env.VERSION }}-${{ matrix.platform }}.${{ matrix.ext }}
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload to R2
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_CI_COMMUNITY_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_CI_COMMUNITY_SECRET }}
+          R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          CF_ZONE_ID: ${{ vars.CF_ZONE_ID }}
+          CF_PURGE_TOKEN: ${{ secrets.CF_PURGE_TOKEN }}
+        run: scripts/ci-r2-upload.sh "${{ matrix.platform }}" "${{ matrix.ext }}" cli
+
+  # Dover Community, the desktop app: Linux x2, macOS x2 and Windows x86_64. Windows is built on
+  # Linux, where makensis comes from apt, and published only with WINDOWS_RELEASE=on. Only clean
+  # semver tags: a -suffix would build the dev app id (scripts/release.sh).
+  # Two jobs per platform, so package build code never shares a machine with a secret:
+  # - app-build has no environment and no secrets. It builds the unsigned package and hands it on as a
+  #   short-lived workflow artifact: macOS as the ditto zip of Dover.app, which keeps its modes.
+  # - app-publish runs in the `release` environment (its secrets and required approval) on a fresh
+  #   runner, runs only scripts/ci-*.sh, never zig: it signs, notarizes and staples the Mac builds and
+  #   uploads every build to R2.
+  app-build:
+    name: build ${{ matrix.platform }}
+    needs: on-main
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-linux-gnu.2.31, platform: linux-x86_64, ext: tar.gz }
+          - { os: ubuntu-latest, target: aarch64-linux-gnu.2.31, platform: linux-aarch64, ext: tar.gz }
+          - { os: macos-latest, target: aarch64-macos.12.0, platform: macos-aarch64, ext: zip }
+          - { os: macos-latest, target: x86_64-macos.12.0, platform: macos-x86_64, ext: zip }
+          - { os: ubuntu-latest, target: x86_64-windows, platform: windows-x86_64, ext: zip }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: makensis
+        if: matrix.platform == 'windows-x86_64'
+        run: sudo apt-get update -q && sudo apt-get install -y -q nsis zip
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+          # No build cache: a tag's run can't read an earlier tag's, so it would only fill the quota.
+          use-cache: false
+      - name: Version and build number
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-release-env.sh "$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+      # dist.sh makes a release .dmg only with dmgbuild. The one published is made again around the
+      # signed app in the mac-dmg job.
+      - name: dmgbuild
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dmgbuild"
+          "$RUNNER_TEMP/dmgbuild/bin/pip" install --quiet --require-hashes --no-deps -r build/macos/dmg/requirements.txt
+          echo "$RUNNER_TEMP/dmgbuild/bin" >> "$GITHUB_PATH"
+      - name: Build and package (unsigned)
+        shell: bash
+        run: zig build dist -Dtarget=${{ matrix.target }} -Dversion="$VERSION" -Dbuild="$BUILD"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-${{ matrix.platform }}
+          # Windows also has its installer next to the portable zip.
+          path: |
+            dist/dover-${{ env.VERSION }}-${{ matrix.platform }}.${{ matrix.ext }}
+            ${{ matrix.platform == 'windows-x86_64' && format('dist/dover-{0}-windows-x86_64-setup.exe', env.VERSION) || '' }}
+          if-no-files-found: error
+          retention-days: 1
+
+  app-publish:
+    name: publish ${{ matrix.platform }}
+    needs: app-build
+    runs-on: ${{ matrix.os }}
+    environment: release
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: ubuntu-latest, platform: linux-x86_64, ext: tar.gz }
+          - { os: ubuntu-latest, platform: linux-aarch64, ext: tar.gz }
+          - { os: macos-latest, platform: macos-aarch64, ext: zip }
+          - { os: macos-latest, platform: macos-x86_64, ext: zip }
+          - { os: ubuntu-latest, platform: windows-x86_64, ext: zip }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Version and build number
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-release-env.sh "$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-${{ matrix.platform }}
+          path: dist
+      - name: Developer ID keychain
+        if: runner.os == 'macOS' && vars.MAC_SIGNING != 'adhoc'
+        shell: bash
+        env:
+          P12: ${{ secrets.APPLE_DEVID_P12 }}
+          P12_PASSWORD: ${{ secrets.APPLE_DEVID_P12_PASSWORD }}
+        run: scripts/ci-mac-keychain.sh >> "$GITHUB_ENV"
+      - name: Sign the Mac build
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          API_KEY: ${{ secrets.ASC_API_KEY_P8 }}
+          API_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          API_ISSUER: ${{ secrets.ASC_ISSUER_ID }}
+        run: scripts/ci-mac-sign.sh "dover-$VERSION-${{ matrix.platform }}"
+      # The signed app goes on to mac-dmg; the Mac builds are uploaded with their .dmg.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'macOS'
+        with:
+          name: signed-${{ matrix.platform }}
+          path: dist/dover-${{ env.VERSION }}-${{ matrix.platform }}.zip
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload to R2
+        if: runner.os == 'Linux' && (matrix.platform != 'windows-x86_64' || vars.WINDOWS_RELEASE == 'on')
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_CI_COMMUNITY_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_CI_COMMUNITY_SECRET }}
+          R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          CF_ZONE_ID: ${{ vars.CF_ZONE_ID }}
+          CF_PURGE_TOKEN: ${{ secrets.CF_PURGE_TOKEN }}
+        run: scripts/ci-r2-upload.sh "${{ matrix.platform }}" "${{ matrix.ext }}"
+
+  # The .dmg around the signed app, made with dmgbuild in a job without secrets: the job that signs
+  # never mounts an image, and dmgbuild never runs beside the signing key.
+  mac-dmg:
+    name: dmg ${{ matrix.platform }}
+    needs: app-publish
+    runs-on: macos-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        platform: [macos-aarch64, macos-x86_64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Version and build number
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-release-env.sh "$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-${{ matrix.platform }}
+          path: dist
+      - name: Make the .dmg
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dmgbuild"
+          "$RUNNER_TEMP/dmgbuild/bin/pip" install --quiet --require-hashes --no-deps -r build/macos/dmg/requirements.txt
+          export PATH="$RUNNER_TEMP/dmgbuild/bin:$PATH"
+          stem="dover-$VERSION-${{ matrix.platform }}"
+          ditto -x -k "dist/$stem.zip" dist
+          codesign --verify --strict --deep dist/Dover.app
+          if [ "$MAC_SIGNING" != adhoc ]; then xcrun stapler validate dist/Dover.app; fi
+          scripts/mac-dmg.sh dist/Dover.app "dist/$stem.dmg" assets/icon/release/macos/dover.icns
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dmg-${{ matrix.platform }}
+          path: dist/dover-${{ env.VERSION }}-${{ matrix.platform }}.dmg
+          if-no-files-found: error
+          retention-days: 1
+
+  # Mounts each .dmg read-only, with no secrets and no pip, to check it holds Dover's window and
+  # exactly the signed app, and passes on its sha256 so mac-dmg-publish signs that file only.
+  mac-dmg-verify:
+    name: verify dmgs
+    needs: mac-dmg
+    runs-on: macos-latest
+    outputs:
+      macos-aarch64: ${{ steps.verify.outputs.macos-aarch64 }}
+      macos-x86_64: ${{ steps.verify.outputs.macos-x86_64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Version and build number
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-release-env.sh "$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+      # Each artifact by its exact name into a folder of its own: a mac-dmg job can upload artifacts
+      # with other names, but not replace these.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-macos-aarch64
+          path: in/signed-macos-aarch64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-macos-x86_64
+          path: in/signed-macos-x86_64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dmg-macos-aarch64
+          path: in/dmg-macos-aarch64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dmg-macos-x86_64
+          path: in/dmg-macos-x86_64
+      - id: verify
+        shell: bash
+        run: |
+          for p in macos-aarch64 macos-x86_64; do
+            sha="$(scripts/ci-mac-dmg-verify.sh "in/signed-$p/dover-$VERSION-$p.zip" "in/dmg-$p/dover-$VERSION-$p.dmg" assets/icon/release/macos/dover.icns)"
+            echo "$p=$sha" >> "$GITHUB_OUTPUT"
+          done
+
+  # Signs, notarizes and staples the .dmg without mounting it, then uploads the Mac build and its .dmg.
+  mac-dmg-publish:
+    name: publish dmg ${{ matrix.platform }}
+    needs: mac-dmg-verify
+    runs-on: macos-latest
+    environment: release
+    strategy:
+      fail-fast: true
+      matrix:
+        platform: [macos-aarch64, macos-x86_64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Version and build number
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-release-env.sh "$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-${{ matrix.platform }}
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dmg-${{ matrix.platform }}
+          path: dist
+      - name: Developer ID keychain
+        if: vars.MAC_SIGNING != 'adhoc'
+        shell: bash
+        env:
+          P12: ${{ secrets.APPLE_DEVID_P12 }}
+          P12_PASSWORD: ${{ secrets.APPLE_DEVID_P12_PASSWORD }}
+        run: scripts/ci-mac-keychain.sh >> "$GITHUB_ENV"
+      - name: Sign the .dmg
+        shell: bash
+        env:
+          API_KEY: ${{ secrets.ASC_API_KEY_P8 }}
+          API_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          API_ISSUER: ${{ secrets.ASC_ISSUER_ID }}
+          DMG_SHA256: ${{ needs.mac-dmg-verify.outputs[matrix.platform] }}
+        run: scripts/ci-mac-dmg-sign.sh "dover-$VERSION-${{ matrix.platform }}"
+      - name: Upload to R2
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_CI_COMMUNITY_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_CI_COMMUNITY_SECRET }}
+          R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          CF_ZONE_ID: ${{ vars.CF_ZONE_ID }}
+          CF_PURGE_TOKEN: ${{ secrets.CF_PURGE_TOKEN }}
+        run: scripts/ci-r2-upload.sh "${{ matrix.platform }}" zip
+
+  # Joins the platform parts into the community and cli drafts for `sign-update assemble`, which
+  # runs offline. The feed is signed only there, never in CI.
+  draft:
+    name: drafts
+    needs: [app-publish, mac-dmg-publish, cli-publish]
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Version and build number
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-release-env.sh "$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+      - name: Join the parts
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_CI_COMMUNITY_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_CI_COMMUNITY_SECRET }}
+          R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          AWS_DEFAULT_REGION: auto
+        run: |
+          mkdir parts
+          platforms="linux-x86_64 linux-aarch64 macos-aarch64 macos-x86_64"
+          if [ "$WINDOWS_RELEASE" = on ]; then platforms="$platforms windows-x86_64"; fi
+          for p in $platforms; do
+            aws --endpoint-url "$R2_ENDPOINT" s3 cp --only-show-errors \
+              "s3://dover-updates/v1/drafts/$VERSION/community-$p.json" "parts/$p.json"
+          done
+          jq -s --arg v "$VERSION" '{edition: "community", version: $v, artifacts: (add)}' parts/*.json > draft-community.json
+          aws --endpoint-url "$R2_ENDPOINT" s3 cp --only-show-errors --cache-control no-store \
+            draft-community.json "s3://dover-updates/v1/drafts/$VERSION/draft-community.json"
+          cat draft-community.json
+          mkdir cli-parts
+          for p in linux-x86_64 linux-aarch64 macos-aarch64 macos-x86_64; do
+            aws --endpoint-url "$R2_ENDPOINT" s3 cp --only-show-errors \
+              "s3://dover-updates/v1/drafts/$VERSION/cli-$p.json" "cli-parts/$p.json"
+          done
+          jq -s --arg v "$VERSION" '{edition: "cli", version: $v, artifacts: (add)}' cli-parts/*.json > draft-cli.json
+          aws --endpoint-url "$R2_ENDPOINT" s3 cp --only-show-errors --cache-control no-store \
+            draft-cli.json "s3://dover-updates/v1/drafts/$VERSION/draft-cli.json"
+          cat draft-cli.json
+
+  # The dov image, from the static linux binary and notices the binaries job built. It holds a
+  # token that can push packages, so it runs no zig.
+  docker:
+    name: docker image
+    needs: binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push the image to ghcr.io
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: run-dov-linux-x86_64
+          path: run
+      - name: Unpack the static linux binary and its notices
+        run: |
+          dir="dov-${GITHUB_REF_NAME#v}-linux-x86_64"
+          tar -xzf "run/$dir.tar.gz" -C run
+          # The archive comes from a job that runs build code: take a regular file, never a link.
+          src="run/$dir/dov"
+          if [ ! -f "$src" ] || [ -L "$src" ]; then echo "dov is not a regular file" >&2; exit 1; fi
+          cp "$src" dov
+          mkdir notices
+          while IFS= read -r f; do if [ -n "$f" ]; then cp -RP "run/$dir/$f" notices/; fi; done < scripts/notices.txt
+      # The major version ("2" for v2.1.0), the tag qoinly/dov-action@v2 runs.
+      - name: Major version
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          major="${v%%.*}"
+          case "$major" in ''|*[!0-9]*) echo "no major version in $GITHUB_REF_NAME" >&2; exit 1 ;; esac
+          echo "MAJOR=$major" >> "$GITHUB_ENV"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          # :<major>, which dov-action runs, and :latest move only on a clean tag, never on a
+          # prerelease.
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/dov:${{ github.ref_name }}
+            ${{ !contains(github.ref_name, '-') && format('ghcr.io/{0}/dov:{1}', github.repository_owner, env.MAJOR) || '' }}
+            ${{ !contains(github.ref_name, '-') && format('ghcr.io/{0}/dov:latest', github.repository_owner) || '' }}

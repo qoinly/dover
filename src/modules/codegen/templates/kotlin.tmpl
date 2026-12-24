@@ -1,0 +1,13 @@
+val client = OkHttpClient()
+{{#has_body}}
+val body = "{{body}}"
+    .toRequestBody("{{content_type}}".toMediaType())
+{{/has_body}}
+val request = Request.Builder()
+    .url("{{url}}")
+    .method("{{method}}", {{#has_body}}body{{/has_body}}{{^has_body}}null{{/has_body}})
+{{#headers}}    .addHeader("{{name}}", "{{value}}")
+{{/headers}}    .build()
+
+val response = client.newCall(request).execute()
+println(response.body?.string())

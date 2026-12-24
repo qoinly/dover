@@ -1,0 +1,13 @@
+OkHttpClient client = new OkHttpClient();
+{{#has_body}}
+MediaType mediaType = MediaType.parse("{{content_type}}");
+RequestBody body = RequestBody.create("{{body}}", mediaType);
+{{/has_body}}
+Request request = new Request.Builder()
+    .url("{{url}}")
+    .method("{{method}}", {{#has_body}}body{{/has_body}}{{^has_body}}null{{/has_body}})
+{{#headers}}    .addHeader("{{name}}", "{{value}}")
+{{/headers}}    .build();
+
+Response response = client.newCall(request).execute();
+System.out.println(response.body().string());

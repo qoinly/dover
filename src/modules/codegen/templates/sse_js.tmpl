@@ -1,0 +1,10 @@
+const es = new EventSource('{{url}}');
+
+es.onmessage = (event) => {
+  console.log('message', event.data);
+};
+
+es.onerror = (err) => {
+  console.error('error', err);
+  es.close();
+};

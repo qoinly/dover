@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "channel": "stable",
+  "seq": 1,
+  "issued": "2026-12-01T00:00:00Z",
+  "expires": "2026-12-31T00:00:00Z",
+  "version": "2.1.0",
+  "min_from": "2.0.0",
+  "notes": "https://usedover.app/changelog.json#2.1.0",
+  "rollout": 10,
+  "critical": false,
+  "artifacts": {
+    "community": {
+      "linux-x86_64": { "url": "/v1/artifacts/2.1.0/dover-2.1.0-linux-x86_64.tar.gz", "size": 15, "sha256": "8f6107e25ed4445a8cf1e94146cd7a4c625d5ea8d8f250c813c5f0f9381c5dd2" }
+    },
+    "addon": {
+      "linux-x86_64": { "key": "2.1.0/dover-addon-2.1.0-linux-x86_64.tar.gz", "size": 9, "sha256": "c976e451c967872586faeeecb33e1ce5a315c4c1d0e77968238a9a908e6272ab" }
+    }
+  }
+}

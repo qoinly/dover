@@ -1,0 +1,18 @@
+<?php
+
+$curl = curl_init();
+
+curl_setopt_array($curl, [
+  CURLOPT_URL => "{{url}}",
+  CURLOPT_RETURNTRANSFER => true,
+  CURLOPT_CUSTOMREQUEST => "{{method}}",
+{{#has_body}}  CURLOPT_POSTFIELDS => '{{body}}',
+{{/has_body}}  CURLOPT_HTTPHEADER => [
+{{#headers}}    "{{name}}: {{value}}",
+{{/headers}}  ],
+]);
+
+$response = curl_exec($curl);
+curl_close($curl);
+
+echo $response;

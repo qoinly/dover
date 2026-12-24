@@ -1,0 +1,20 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+{{#has_body}}	"strings"
+{{/has_body}})
+
+func main() {
+	url := "{{url}}"
+{{#has_body}}	payload := strings.NewReader(`{{body}}`)
+	req, _ := http.NewRequest("{{method}}", url, payload)
+{{/has_body}}{{^has_body}}	req, _ := http.NewRequest("{{method}}", url, nil)
+{{/has_body}}{{#headers}}	req.Header.Add("{{name}}", "{{value}}")
+{{/headers}}	res, _ := http.DefaultClient.Do(req)
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	fmt.Println(string(body))
+}

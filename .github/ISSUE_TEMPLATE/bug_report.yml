@@ -1,0 +1,78 @@
+name: Bug report
+description: Something in Dover doesn't work the way it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting this. If it's a security problem, please don't file it here; see the security policy instead.
+  - type: input
+    id: version
+    attributes:
+      label: Dover version
+      description: Settings > About > App version.
+      placeholder: "v2.0.0 (build 2026121501)"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      multiple: true
+      options:
+        - macOS
+        - Windows
+        - Linux
+        - iOS
+        - Android
+        - dov (CLI)
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS version
+      placeholder: "macOS 15.2, Ubuntu 24.04, Android 15, ..."
+  - type: dropdown
+    id: source
+    attributes:
+      label: Where you got Dover
+      options:
+        - usedover.app
+        - App Store
+        - Google Play
+        - Built from source
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a collection with ...
+        2. Send a request to ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead
+      description: Error messages, screenshots or a screen recording help.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: A small exported collection, a single request or a curl command. Remove tokens, passwords and anything private first.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Anything from the terminal or a crash report. Remove anything private first.
+      render: text

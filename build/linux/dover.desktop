@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Dover
+GenericName=API Client
+Comment=An API client with no browser inside
+Exec=@EXEC@
+Icon=@APP_ID@
+Categories=Development;WebDevelopment;
+Keywords=api;http;rest;graphql;grpc;websocket;sse;request;
+Terminal=false
+StartupWMClass=@APP_ID@

@@ -1,0 +1,11 @@
+# pip install websockets
+import asyncio
+import websockets
+
+async def main():
+    async with websockets.connect("{{url}}") as ws:{{#has_body}}
+        await ws.send("{{body}}"){{/has_body}}
+        async for message in ws:
+            print(message)
+
+asyncio.run(main())

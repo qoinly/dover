@@ -1,0 +1,11 @@
+// npm install eventsource
+const EventSource = require('eventsource');
+
+const es = new EventSource('{{url}}', {
+  headers: {
+{{#headers}}    '{{name}}': '{{value}}',
+{{/headers}}  },
+});
+
+es.onmessage = (event) => console.log('message', event.data);
+es.onerror = (err) => { console.error(err); es.close(); };

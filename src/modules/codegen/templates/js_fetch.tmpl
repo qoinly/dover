@@ -1,0 +1,12 @@
+const options = {
+  method: '{{method}}',
+  headers: {
+{{#headers}}    '{{name}}': '{{value}}',
+{{/headers}}  }{{#has_body}},
+  body: '{{body}}'{{/has_body}}
+};
+
+fetch('{{url}}', options)
+  .then(response => response.json())
+  .then(response => console.log(response))
+  .catch(err => console.error(err));

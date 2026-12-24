@@ -1,0 +1,13 @@
+const ws = new WebSocket('{{url}}');
+
+ws.addEventListener('open', () => {
+  console.log('connected');{{#has_body}}
+  ws.send('{{body}}');{{/has_body}}
+});
+
+ws.addEventListener('message', (event) => {
+  console.log('message', event.data);
+});
+
+ws.addEventListener('close', () => console.log('closed'));
+ws.addEventListener('error', (err) => console.error(err));

@@ -1,0 +1,40 @@
+.{
+    // Rose Pine Dawn (light), after rose-pine/rose-pine-theme (MIT). Accents are deepened and
+    // cards lifted off the page so text and controls hold WCAG AA contrast on the pale background.
+    .id = "rose-pine-dawn",
+    .name = "Rosé Pine Dawn",
+    .appearance = .light,
+    .radius = 8.0,
+    .colors = .{
+        .background = 0xfaf4ed,
+        .foreground = 0x575279,
+        .card = 0xffffff,
+        .card_foreground = 0x575279,
+        .popover = 0xffffff,
+        .popover_foreground = 0x575279,
+        .primary = 0x7a64a0,
+        .primary_foreground = 0xffffff,
+        .secondary = 0xf2e9e1,
+        .secondary_foreground = 0x575279,
+        .muted = 0xf2e9e1,
+        .muted_foreground = 0x6e6a86,
+        .accent = 0xf2e9e1,
+        .accent_foreground = 0x575279,
+        .destructive = 0x9f4d66,
+        .destructive_foreground = 0xffffff,
+        .success = 0x3a737e,
+        .success_foreground = 0xffffff,
+        .border = 0xd4cecb,
+        .input = 0xc2bdc0,
+        .ring = 0x7a64a0,
+    },
+    // Rose Pine Dawn's ANSI mapping: iris, foam, rose, pine, gold, love.
+    .accents = .{
+        .mauve = 0x907aa9,
+        .blue = 0x56949f,
+        .sky = 0xd7827e,
+        .green = 0x286983,
+        .peach = 0xea9d34,
+        .red = 0xb4637a,
+    },
+}

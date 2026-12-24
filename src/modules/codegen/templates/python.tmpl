@@ -1,0 +1,13 @@
+import requests
+
+url = "{{url}}"
+{{#has_body}}
+payload = '{{body}}'
+{{/has_body}}
+headers = {
+{{#headers}}    "{{name}}": "{{value}}",
+{{/headers}}}
+
+response = requests.request("{{method}}", url, headers=headers{{#has_body}}, data=payload{{/has_body}})
+
+print(response.text)

@@ -1,0 +1,28 @@
+package main
+
+import (
+	"log"
+
+	"github.com/gorilla/websocket"
+)
+
+func main() {
+	c, _, err := websocket.DefaultDialer.Dial("{{url}}", nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer c.Close()
+{{#has_body}}
+	if err := c.WriteMessage(websocket.TextMessage, []byte("{{body}}")); err != nil {
+		log.Fatal(err)
+	}
+{{/has_body}}
+	for {
+		_, msg, err := c.ReadMessage()
+		if err != nil {
+			log.Println(err)
+			return
+		}
+		log.Printf("%s", msg)
+	}
+}

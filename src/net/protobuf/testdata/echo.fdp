@@ -1,0 +1,13 @@
+
+
+echo.protodover"!
+EchoRequest
+text (	Rtext"
+	EchoReply
+text (	Rtext2Ý
+Echo-
+Unary.dover.EchoRequest.dover.EchoReply6
+ServerStream.dover.EchoRequest.dover.EchoReply06
+ClientStream.dover.EchoRequest.dover.EchoReply(6
+
+BidiStream.dover.EchoRequest.dover.EchoReply(0bproto3

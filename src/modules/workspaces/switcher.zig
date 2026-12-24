@@ -1,0 +1,217 @@
+const std = @import("std");
+const App = @import("../../app.zig").App;
+const collection_run = @import("../../net/collection_run.zig");
+const workspace_registry = @import("../../store/workspace_registry.zig");
+const ids = @import("../../store/ids.zig");
+const git = @import("../../modules/sync/git.zig");
+const git_probe = @import("../request/git_probe.zig");
+const seed = @import("../../seed.zig");
+const tabs = @import("../tabs/tabs.zig");
+const kept = @import("../response/kept.zig");
+const cookies = @import("../../net/http/cookies.zig");
+const addon = @import("addon");
+const zigui = @import("zigui");
+const removal = @import("removal.zig");
+const fragment_store = @import("../../store/fragment_store.zig");
+const vars_recovery = @import("../../store/vars_recovery.zig");
+
+// Workspace switching and creation: reopen the Store on a different workspace
+// folder and re-point the app at the new tree. The workspace dropdown routes
+// here from overlay.on_select.
+
+// What a switch came to: the workspace is open now, it opens once a sync lands (later), or it
+// was refused (an unknown id, a running collection run, a failed open), which was said.
+pub const Switch = enum { switched, deferred, refused };
+
+pub fn switch_to(app: *App, id: []const u8) Switch {
+    if (!app.store_ok) return .refused;
+    const idx = app.registry.find(id) orelse return .refused;
+    if (app.registry.active_id.eql(id)) return .switched;
+    if (run_blocks(app)) return .refused;
+    if (busy(app)) {
+        later(app, .switch_to, id);
+        return .deferred;
+    }
+    reopen_active(app, idx);
+    return if (app.registry.active_id.eql(id)) .switched else .refused;
+}
+
+// A collection run's worker reads and writes the open workspace's variables until it exits, so
+// nothing opens another workspace under it. Says so when it refuses.
+pub fn run_blocks(app: *App) bool {
+    if (app.run_alive()) {
+        app.toast("Stop the collection run before switching workspaces.", .destructive);
+        return true;
+    }
+    // A run that just ended may have queued writes this frame has not landed: they belong to
+    // the workspace open now, so land them before another one opens.
+    collection_run.land_env(app);
+    return false;
+}
+
+// A sync for the active workspace is running, or has finished and not landed its result yet.
+// Its result is written into whichever workspace is open when it lands, so switching,
+// creating and removing wait for it.
+pub fn busy(app: *App) bool {
+    return app.sync_busy() or addon.busy(app);
+}
+
+// One workspace action waiting for a sync to land (usually under a second, since any edit
+// starts an auto-sync). A newer request replaces an older one.
+pub const Later = enum { none, switch_to, create, remove, undo };
+var later_kind: Later = .none;
+var later_id: [64]u8 = undefined;
+var later_id_len: usize = 0;
+var later_since: f64 = -1;
+const LATER_MAX_S: f64 = 15;
+
+pub fn later(app: *App, kind: Later, id: []const u8) void {
+    _ = app;
+    later_kind = kind;
+    later_id_len = @min(id.len, later_id.len);
+    @memcpy(later_id[0..later_id_len], id[0..later_id_len]);
+    later_since = -1; // stamped by the next tick, which has the clock
+}
+
+// Run the waiting action once nothing holds the workspace. Called every frame.
+pub fn tick(app: *App, now_s: f64) void {
+    if (later_kind == .none) return;
+    if (later_since < 0) later_since = now_s;
+    if (busy(app)) {
+        if (now_s - later_since > LATER_MAX_S) {
+            later_kind = .none;
+            app.toast("The sync is taking long. Try again.", .destructive);
+        } else zigui.request_redraw_after(0.1);
+        return;
+    }
+    const kind = later_kind;
+    later_kind = .none;
+    const id = later_id[0..later_id_len];
+    switch (kind) {
+        .none => {},
+        .switch_to => _ = switch_to(app, id),
+        .create => create(app),
+        .remove => removal.remove(app, id),
+        .undo => removal.undo_last(app),
+    }
+}
+
+// Said before anything waits on a sync, so a full list never queues a create that can't land.
+pub const FULL_MSG = std.fmt.comptimePrint(
+    "You have {d} workspaces, the most Dover keeps. Remove one to add another.",
+    .{workspace_registry.MAX},
+);
+
+pub fn create(app: *App) void {
+    std.debug.assert(app.registry.len <= workspace_registry.MAX);
+    if (!app.store_ok) return;
+    if (app.registry.len >= workspace_registry.MAX) return app.toast(FULL_MSG, .destructive);
+    if (run_blocks(app)) return; // before the folder exists, so none is left unopened
+    if (busy(app)) return later(app, .create, "");
+    var buf: [ids.MAX]u8 = undefined;
+    var name_buf: [32]u8 = undefined;
+    const name = fresh_name(app, &name_buf);
+    const repo = app.registry.repo.slice();
+    // create() marks the new one active, but the switch below still has the open one's tabs
+    // and responses to put away under its own id.
+    var was_buf: [ids.MAX]u8 = undefined;
+    const was_id = app.registry.active_id.slice();
+    const was_len = @min(was_id.len, was_buf.len);
+    @memcpy(was_buf[0..was_len], was_id[0..was_len]);
+    const new_id = workspace_registry.create(app.sys, app.registry, repo, name, &buf) catch |err| {
+        // A sync that landed a workspace while this one waited can fill the last place.
+        const msg = if (err == error.RegistryFull) FULL_MSG else "Couldn't create workspace";
+        app.toast(msg, .destructive);
+        return;
+    };
+    const idx = app.registry.find(new_id) orelse return;
+    std.debug.assert(idx < app.registry.len);
+    app.registry.set_active(was_buf[0..was_len]);
+    reopen_active(app, idx);
+}
+
+// "New Workspace", or the first "New Workspace N" not taken, so new ones are told apart.
+fn fresh_name(app: *App, buf: []u8) []const u8 {
+    const base = "New Workspace";
+    var n: usize = 1;
+    while (n < 1000) : (n += 1) {
+        const name = if (n == 1) base else std.fmt.bufPrint(buf, base ++ " {d}", .{n}) catch return base;
+        var taken = false;
+        for (app.registry.entries[0..app.registry.len]) |*e| {
+            if (std.mem.eql(u8, e.name.slice(), name)) taken = true;
+        }
+        if (!taken) return name;
+    }
+    return base;
+}
+
+fn reopen_active(app: *App, idx: usize) void {
+    const e = &app.registry.entries[idx];
+    // A run's worker reads and writes this workspace's variables until it exits; switching
+    // under it would hand it freed ones, or let its writes land in the next workspace.
+    if (run_blocks(app)) return;
+    // The outgoing workspace's tabs are saved first: both calls read the active workspace,
+    // so they must run before set_active below.
+    tabs.flush_active(app);
+    tabs.session_save(app);
+
+    app.store.reopen(e.path.slice()) catch {
+        app.toast("Couldn't open that workspace", .destructive);
+        return;
+    };
+    if (app.registry.active_entry()) |out| tabs.park_responses(app, out.id.slice());
+    // As at startup: temp files a crash left beside this workspace's fragments libraries.
+    fragment_store.sweep_temps(app.sys, app.store.root);
+    // Fail closed: a failed VarStore.reopen keeps the old workspace's store alive, and serving
+    // it to the new workspace would leak secrets across workspaces, so variables switch off
+    // until a later switch opens them.
+    if (app.vars_present) app.reopen_vars(e.id.slice(), .{ .system = {} }) catch |err| {
+        std.log.err("varstore: reopen '{s}': {s}", .{ e.id.slice(), @errorName(err) });
+        const why = vars_recovery.warning(app.vars_problem);
+        if (vars_recovery.can_start_over(app.vars_problem, false)) {
+            app.toast(why, .destructive);
+        } else if (why.len > 0) {
+            const off = "Couldn't load this workspace's variables; variables are off here.";
+            app.toast(off, .destructive);
+        }
+    };
+    app.variant_locks.load(e.id.slice()); // remembered variant picks follow the workspace
+    app.registry.set_active(e.id.slice());
+    app.workspace = app.store.workspace;
+    app.workspace_name = e.name.slice(); // points into the app-resident registry
+    app.sync_method = git.detect(app.sys, e.path.slice());
+    app.sync.status = if (app.sync_method == .git) git.status(app.sys, e.path.slice()) else null;
+    git_probe.warm(app); // whether its history came from elsewhere, answered before a send asks
+    cookies.jar().clear(app.sys.gpa); // cookies are per-workspace: don't leak a session across
+    app.collections = .{}; // the new tree has different ids; reset expand + select
+    // A request id can repeat across trees, so drop the editor's loaded-tab memo:
+    // the next ensure() must reseed from the new workspace, not skip on a false
+    // id match. (flush_active above already persisted the outgoing edits.)
+    app.editors.invalidate();
+    // Open tabs belong to the workspace they were opened in: restore its own bucket, or
+    // seed or blank it on a first visit.
+    if (!tabs.restore_session(app)) {
+        if (seed.is_demo(app.workspace)) tabs.seed_demo(app) else tabs.reset(app);
+    }
+    // Restoring the tabs reopens them, which would drill a phone into one; a switch lands
+    // on the new workspace's list instead.
+    app.nav_open_request = false;
+    kept.sweep(app); // requests a sync deleted while this workspace was away
+    workspace_registry.save(app.sys, app.registry);
+}
+
+test "a full workspace list says so instead of a bare failure" {
+    const gpa = std.testing.allocator;
+    const app = try gpa.create(App);
+    defer gpa.destroy(app);
+    app.* = .{};
+    var reg: workspace_registry.Registry = .{};
+    reg.len = workspace_registry.MAX;
+    app.registry = &reg;
+    app.store_ok = true;
+    create(app);
+    try std.testing.expectEqual(workspace_registry.MAX, reg.len);
+    try std.testing.expect(app.toasts[0].active);
+    try std.testing.expectEqualStrings(FULL_MSG, app.toasts[0].text);
+    try std.testing.expect(std.mem.indexOf(u8, FULL_MSG, std.fmt.comptimePrint("{d} workspaces", .{workspace_registry.MAX})) != null);
+}

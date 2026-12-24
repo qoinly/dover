@@ -1,0 +1,11 @@
+# pip install httpx
+import httpx
+
+headers = {
+{{#headers}}    "{{name}}": "{{value}}",
+{{/headers}}}
+
+with httpx.stream("{{method}}", "{{url}}", headers=headers{{#has_body}}, content='{{body}}'{{/has_body}}) as response:
+    for line in response.iter_lines():
+        if line.startswith("data:"):
+            print(line[len("data:"):].strip())

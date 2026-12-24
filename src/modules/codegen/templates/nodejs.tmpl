@@ -1,0 +1,10 @@
+const response = await fetch('{{url}}', {
+  method: '{{method}}',
+  headers: {
+{{#headers}}    '{{name}}': '{{value}}',
+{{/headers}}  }{{#has_body}},
+  body: '{{body}}'{{/has_body}}
+});
+
+const data = await response.text();
+console.log(data);

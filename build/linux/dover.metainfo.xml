@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata: software centers and launchers read the name, summary and icon from it. -->
+<component type="desktop-application">
+  <id>@APP_ID@</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <name>Dover</name>
+  <summary>An API client with no browser inside</summary>
+  <developer id="app.usedover">
+    <name>Qoinly</name>
+  </developer>
+  <description>
+    <p>
+      Dover is an API client for HTTP, gRPC, GraphQL, WebSocket and Server-Sent Events. It is a
+      native app of a few MB that starts quickly and stays light on memory.
+    </p>
+    <p>
+      Your collections are plain files on your machine, and Dover works offline without an account.
+    </p>
+  </description>
+  <launchable type="desktop-id">@APP_ID@.desktop</launchable>
+  <icon type="stock">@APP_ID@</icon>
+  <url type="homepage">https://usedover.app</url>
+  <categories>
+    <category>Development</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

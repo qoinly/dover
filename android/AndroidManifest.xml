@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="app.usedover.dover"
+    android:versionCode="@BUILD@"
+    android:versionName="@VERSION@">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
+
+    <!-- Dover is an API client: it needs the network. ACCESS_NETWORK_STATE backs the
+         online/offline check. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Light haptic confirmation on key touch actions (Send, toggles, deletes). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <application
+        android:label="Dover"
+        android:icon="@mipmap/ic_launcher"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules">
+        <!-- The sealed master keys stay out of backups (res/xml): a restored one can't be
+             opened without its Keystore key, so a new phone starts with a new key instead. -->
+        <!-- The OEM window-layout extension (fold posture); optional, so non-foldables still install. -->
+        <uses-library android:name="androidx.window.extensions" android:required="false" />
+        <!-- Folding/unfolding changes smallestScreenSize and screenLayout, and a dark-mode switch
+             uiMode; without them Android relaunches the activity and the in-memory state is lost
+             (a focused field's keyboard comes back as a plain, empty one). The surface
+             resize path reflows for these, as it does for rotation. -->
+        <activity
+            android:name="io.qoinly.zigui.ZiguiActivity"
+            android:exported="true"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode">
+            <meta-data android:name="android.app.lib_name" android:value="dover" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
