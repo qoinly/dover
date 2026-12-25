@@ -25,6 +25,8 @@ pub const Entry = struct {
     at_ms: i64 = 0,
     hash: u64 = 0,
     len: u8 = 0,
+    // Sent as a JSON number (not a string): shown grouped, as a number is.
+    number: bool = false,
     bytes: [VALUE_MAX]u8 = undefined,
 
     pub fn value(e: *const Entry) []const u8 {
@@ -50,7 +52,7 @@ pub fn utf8_cut(s: []const u8, max: usize) []const u8 {
     return s[0..n];
 }
 
-fn Text(comptime N: usize) type {
+pub fn Text(comptime N: usize) type {
     return struct {
         b: [N]u8 = undefined,
         n: u8 = 0,
@@ -73,12 +75,15 @@ pub const Watch = struct {
     unit: Text(UNIT_MAX) = .{},
     entries: [MAX_ENTRIES]Entry = undefined,
     count: u16 = 0,
+    // Older sends were dropped to keep the newest MAX_ENTRIES: the oldest kept is not the first.
+    trimmed: bool = false,
 
     // The oldest goes once the history is full.
     pub fn record(w: *Watch, e: Entry) void {
         if (w.count == MAX_ENTRIES) {
             std.mem.copyForwards(Entry, w.entries[0 .. MAX_ENTRIES - 1], w.entries[1..]);
             w.count -= 1;
+            w.trimmed = true;
         }
         std.debug.assert(w.count < MAX_ENTRIES);
         w.entries[w.count] = e;
@@ -98,6 +103,10 @@ pub const Set = struct {
     ws: Text(ID_MAX) = .{},
     rid: Text(ID_MAX) = .{},
     loaded: bool = false,
+    // What is in memory may be written over the file: it was read with the key (or there was
+    // no file). Without the key the set lives in memory only, and a file it couldn't open is
+    // never written over.
+    persist: bool = false,
     off: bool = false,
     hidden: bool = false,
     cards: bool = false,
@@ -143,6 +152,23 @@ pub const Set = struct {
 
     pub fn active(s: *const Set) []const Watch {
         return s.watches[0..s.count];
+    }
+
+    // Fold in what `mem` recorded while the file couldn't be read: its watches, its switches
+    // and its sends newer than the file's last one.
+    pub fn merge(s: *Set, mem: *const Set) void {
+        std.debug.assert(s.is(mem.ws.slice(), mem.rid.slice()));
+        s.off = mem.off;
+        s.hidden = mem.hidden;
+        s.cards = mem.cards;
+        for (mem.active()) |*mw| {
+            if (s.add(mw.path.slice()) == .full) continue;
+            const w = &s.watches[s.find(mw.path.slice()).?];
+            const floor = std.math.minInt(i64);
+            const last: i64 = if (w.count > 0) w.entries[w.count - 1].at_ms else floor;
+            for (mw.history()) |e| if (e.at_ms > last) w.record(e);
+            if (mw.unit.n > 0) w.unit = mw.unit;
+        }
     }
 };
 
@@ -222,6 +248,39 @@ test "the history keeps its newest 200 sends and drops the oldest" {
     try testing.expectEqualStrings("25", w.entries[0].value());
     try testing.expectEqualStrings("224", w.entries[MAX_ENTRIES - 1].value());
     try testing.expectEqual(@as(i64, 25_000), w.entries[0].at_ms);
+}
+
+test "the history marks itself trimmed once it drops a send" {
+    const w = try testing.allocator.create(Watch);
+    defer testing.allocator.destroy(w);
+    w.* = .{};
+    for (0..MAX_ENTRIES) |i| w.record(Entry.of(@intCast(i), "1"));
+    try testing.expect(!w.trimmed);
+    w.record(Entry.of(MAX_ENTRIES, "2"));
+    try testing.expect(w.trimmed);
+}
+
+test "what was watched in memory folds into the file's set, newer sends only" {
+    const sets = try testing.allocator.alloc(Set, 2);
+    defer testing.allocator.free(sets);
+    const file = &sets[0];
+    const mem = &sets[1];
+    file.reset("ws", "r1");
+    _ = file.add("a");
+    file.watches[0].record(Entry.of(10, "1"));
+    mem.reset("ws", "r1");
+    mem.cards = true;
+    _ = mem.add("a");
+    mem.watches[0].record(Entry.of(5, "0"));
+    mem.watches[0].record(Entry.of(20, "2"));
+    _ = mem.add("b");
+    mem.watches[1].record(Entry.of(20, "x"));
+    file.merge(mem);
+    try testing.expect(file.cards);
+    try testing.expectEqual(@as(u16, 2), file.watches[0].count);
+    try testing.expectEqualStrings("2", file.watches[0].entries[1].value());
+    try testing.expectEqual(@as(u8, 2), file.count);
+    try testing.expectEqual(@as(u16, 1), file.watches[1].count);
 }
 
 test "a request watches at most 8 values, each once" {

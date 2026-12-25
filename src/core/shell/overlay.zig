@@ -265,13 +265,14 @@ fn resp_pick_items(f: *Frame, app: *App, off: usize) []const MenuEntry {
 fn path_hint(a: std.mem.Allocator, path: []const u8) []const u8 {
     const max = 22;
     if (path.len <= max) return path;
-    return std.fmt.allocPrint(a, "{s}...", .{path[0..max]}) catch "";
+    const cut = @import("../../modules/response/watch_set.zig").utf8_cut(path, max);
+    return std.fmt.allocPrint(a, "{s}\u{2026}", .{cut}) catch "";
 }
 
 fn watch_card_items() []const MenuEntry {
     const items = comptime [_]MenuEntry{
-        .{ .id = "watch-history", .label = "History", .icon = .clock },
-        .{ .id = "watch-reset", .label = "Reset", .icon = .arrow_clockwise },
+        .{ .id = "watch-history", .label = "Value History", .icon = .clock },
+        .{ .id = "watch-clear", .label = "Clear History", .icon = .arrow_clockwise },
         .{ .kind = .separator },
         .{ .id = "watch-stop", .label = "Stop Watching", .icon = .eye_slash, .destructive = true },
     };
@@ -468,7 +469,7 @@ fn on_select(app: *App, id: []const u8) void {
     if (which == .watch_card) {
         const i = which.watch_card;
         if (std.mem.eql(u8, id, "watch-history")) return watch_history.open(app, i);
-        if (std.mem.eql(u8, id, "watch-reset")) return watch.reset(app, i);
+        if (std.mem.eql(u8, id, "watch-clear")) return watch.ask_clear(app, i);
         if (std.mem.eql(u8, id, "watch-stop")) return watch.stop(app, i);
         return;
     }

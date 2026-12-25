@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Backups up to Android 11. The sealed master keys stay out: a backup never carries the
      Keystore key that opens them, so a restored one could only fail. vars-master-key.seal is
-     where older installs keep the variables' key. Kept responses stay on the device they were
-     received on. -->
+     where older installs keep the variables' key. Kept responses and watched values stay on the
+     device they were received on. -->
 <full-backup-content>
     <exclude domain="file" path="zigui-secure/" />
     <exclude domain="file" path="vars-master-key.seal" />
     <exclude domain="file" path="cache/responses/" />
+    <exclude domain="file" path="data/watch/" />
 </full-backup-content>

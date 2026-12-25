@@ -80,6 +80,8 @@ test {
     _ = @import("modules/response/watch_set.zig");
     _ = @import("modules/response/watch_file.zig");
     _ = @import("modules/response/watch.zig");
+    _ = @import("modules/response/watch_extract.zig");
+    _ = @import("store/sealed.zig");
     _ = @import("modules/response/watch_view.zig");
     _ = @import("history.zig");
     _ = @import("history_stats.zig");

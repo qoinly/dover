@@ -4,19 +4,25 @@ const zigui = @import("zigui");
 const App = @import("../../app.zig").App;
 const Sys = @import("../../platform/sys.zig").Sys;
 const paths = @import("../../platform/paths.zig");
-const model = @import("../../model/root.zig");
-const assert_eval = @import("../../net/assert_eval.zig");
+const kept = @import("kept.zig");
+const confirm_dialog = @import("../../core/widget/confirm_dialog.zig");
+const sealed = @import("../../store/sealed.zig");
 const watch_set = @import("watch_set.zig");
 const watch_file = @import("watch_file.zig");
+const watch_extract = @import("watch_extract.zig");
 const Set = watch_set.Set;
 const Entry = watch_set.Entry;
+pub const Job = watch_extract.Job;
 
 // Watch Value: a value picked in a JSON response is read again from every later response of
 // the same request, so a balance or a counter shows how it moved since the send before.
-// Only on this device; the views are watch_view.zig and watch_history.zig.
+// Only on this device, sealed; the views are watch_view.zig and watch_history.zig.
 
-// The set on show (the active tab's request), loaded from disk when the request changes.
+// The set on show (the active tab's request), loaded from disk when the request changes, and
+// the one a file is read into when the key arrives after watching began in memory.
 var set: Set = .{};
+var scratch: Set = .{};
+var tried: ?watch_file.Key = null;
 
 var base_buf: [std.fs.max_path_bytes]u8 = undefined;
 var base_len: usize = 0;
@@ -27,7 +33,7 @@ fn base() []const u8 {
 
 pub fn init(sys: Sys) void {
     const data = paths.dir(sys, .data) catch |e| {
-        std.log.warn("watch: no data folder ({s}); nothing is watched", .{@errorName(e)});
+        std.log.warn("watch: no data folder ({s}); nothing is kept", .{@errorName(e)});
         return;
     };
     defer sys.gpa.free(data);
@@ -37,21 +43,51 @@ pub fn init(sys: Sys) void {
     var rb: [std.fs.max_path_bytes]u8 = undefined;
     const root = std.fmt.bufPrint(&rb, "{s}/" ++ watch_file.DIR, .{data}) catch return;
     std.Io.Dir.cwd().createDirPath(sys.io, root) catch return;
-    // A history of values is this device's alone, not a backup's either.
+    // A history of values is this device's alone, not a backup's either (Android's backup
+    // rules leave data/watch/ out).
     const os = builtin.os.tag;
     if (comptime os == .ios or os == .macos) _ = zigui.napi.device.exclude_from_backup(root);
 }
 
 fn on(app: *const App) bool {
-    return app.settings.watch_values and base().len > 0;
+    return app.settings.watch_values;
 }
 
-// The set for (ws, rid), read from disk when it isn't the one in memory.
+// The sealing key, as a kept response's: this device's key and the workspace's variables
+// key. Without either, watching goes on in memory only.
+fn key(app: *App) ?watch_file.Key {
+    if (base().len == 0) return null;
+    if (!app.vars_ok) return null;
+    const vars = app.var_store.key;
+    if (std.mem.allEqual(u8, &vars, 0)) return null; // a placeholder store: the key is elsewhere
+    return sealed.derive(kept.device_key(app) orelse return null, vars, watch_file.INFO);
+}
+
+// The set for (ws, rid), read from disk when it isn't the one in memory. A set kept in memory
+// for want of the key takes in the file once the key is here.
 fn ensure(app: *App, ws: []const u8, rid: []const u8) *Set {
     std.debug.assert(ws.len > 0);
     std.debug.assert(rid.len > 0);
-    if (!set.is(ws, rid)) watch_file.load(app.sys, base(), ws, rid, &set);
+    if (!set.is(ws, rid)) {
+        tried = null;
+        watch_file.load(app.sys, base(), key(app), ws, rid, &set);
+        return &set;
+    }
+    if (set.persist) return &set;
+    const k = key(app) orelse return &set;
+    // A file this key didn't open is tried again only under another key, not every frame.
+    if (tried) |t| if (std.mem.eql(u8, &t, &k)) return &set;
+    tried = k;
+    watch_file.load(app.sys, base(), k, ws, rid, &scratch);
+    if (!scratch.persist) return &set; // a file this key doesn't open: still memory only
+    scratch.merge(&set);
+    set = scratch;
+    watch_file.save(app.sys, base(), k, &set);
     return &set;
+}
+
+fn save(app: *App, s: *const Set) void {
+    watch_file.save(app.sys, base(), key(app), s);
 }
 
 // The active tab's request and its watch set; null with watching off in Settings or no
@@ -64,15 +100,8 @@ pub fn active(app: *App) ?*Set {
     const ws = app.workspace_id();
     const rid = t.request_id();
     if (ws.len == 0 or rid.len == 0) return null;
+    if (ws.len > watch_set.ID_MAX or rid.len > watch_set.ID_MAX) return null;
     return ensure(app, ws, rid);
-}
-
-// The response on the active tab, when it is a live one (not a saved example).
-fn active_response(app: *App) ?*const model.ResponseRecord {
-    if (app.active_tab >= app.open_count) return null;
-    const t = &app.open_tabs[app.active_tab];
-    if (t.viewing_example != null) return null;
-    return t.response;
 }
 
 fn now_ms(app: *App) i64 {
@@ -97,116 +126,84 @@ pub fn is_watched(app: *App, pick_path: []const u8) bool {
     return s.find(body_path(pick_path) orelse return false) != null;
 }
 
-// The menu's Watch Value on a picked value: start watching it, with the response on show as
-// its first send; on a value already watched, stop.
-pub fn toggle_value(app: *App, pick_path: []const u8) void {
-    if (!app.settings.watch_values) return app.toast("Turn on Watch values in Settings", .default);
+// A picked value as the menu hands it over: its text (a string's contents) and whether the
+// body sent it as a JSON number.
+pub const Picked = struct { path: []const u8, value: []const u8, number: bool };
+
+// The menu's Watch Value on a picked value: start watching it, with the value on show as its
+// first send; on a value already watched, stop.
+pub fn toggle_value(app: *App, picked: Picked) void {
+    if (!on(app)) return app.toast("Turn on Watch values in Settings", .default);
     const s = active(app) orelse return;
-    const path = body_path(pick_path) orelse return;
+    const path = body_path(picked.path) orelse return;
     const was_off = s.off;
     s.off = false;
     s.hidden = false;
     if (s.find(path)) |i| {
         if (!was_off) s.remove(i);
-        watch_file.save(app.sys, base(), s);
+        save(app, s);
         return app.toast(if (was_off) "Watching value" else "Stopped watching", .default);
     }
     if (s.add(path) == .full) {
         s.off = was_off;
         return app.toast("A request can watch up to 8 values", .destructive);
     }
-    if (active_response(app)) |rec| record_all(app.sys.gpa, s, rec, now_ms(app), s.count - 1);
-    watch_file.save(app.sys, base(), s);
+    var e = Entry.of(sent_at(app), picked.value);
+    e.number = picked.number;
+    s.watches[s.count - 1].record(e);
+    save(app, s);
     app.toast("Watching value", .success);
 }
 
-// A response landed on `rid`'s tab; its send started in `ws`. Every watched value of the
-// request is read from it, unless watching is off here or for the request.
-pub fn landed(app: *App, ws: []const u8, rid: []const u8, rec: *const model.ResponseRecord) void {
-    if (!on(app)) return;
-    if (ws.len == 0 or rid.len == 0) return;
-    const s = ensure(app, ws, rid);
-    if (land(app.sys.gpa, s, app.settings.watch_values, rec, now_ms(app))) {
-        watch_file.save(app.sys, base(), s);
+// When the response on show was sent, or now.
+fn sent_at(app: *App) i64 {
+    if (app.active_tab < app.open_count) {
+        if (app.open_tabs[app.active_tab].response) |r| if (r.sent_at > 0) return r.sent_at;
     }
+    return now_ms(app);
 }
 
-// Whether `rec` was read into `s`: not with watching off in Settings or for the request, and
-// not for a send that failed (it has no body).
-fn land(
-    gpa: std.mem.Allocator,
-    s: *Set,
-    global: bool,
-    rec: *const model.ResponseRecord,
-    now: i64,
-) bool {
+// At a send's start: the paths its worker is to read, or none.
+pub fn capture(app: *App, rid: []const u8, job: *Job) void {
+    job.* = .{};
+    if (!on(app)) return;
+    const ws = app.workspace_id();
+    if (ws.len == 0 or rid.len == 0) return;
+    if (ws.len > watch_set.ID_MAX or rid.len > watch_set.ID_MAX) return;
+    const s = ensure(app, ws, rid);
+    if (s.off) return;
+    job.capture(s);
+}
+
+// A response landed on `rid`'s tab; its send started in `ws`, and its worker read `job`.
+pub fn landed(app: *App, ws: []const u8, rid: []const u8, job: *const Job, at: i64) void {
+    if (job.count == 0) return;
+    if (ws.len == 0 or rid.len == 0) return;
+    const s = ensure(app, ws, rid);
+    if (land(s, on(app), job, if (at > 0) at else now_ms(app))) save(app, s);
+}
+
+// Whether `job` was read into `s`: not with watching off in Settings or for the request.
+fn land(s: *Set, global: bool, job: *const Job, at: i64) bool {
     if (!global) return false;
     if (s.off) return false;
     if (s.count == 0) return false;
-    if (rec.status_code == 0) return false;
-    record_all(gpa, s, rec, now, null);
-    return true;
-}
-
-// Read the watched values from `rec` (all of them, or `only`) and record each one found.
-fn record_all(
-    gpa: std.mem.Allocator,
-    s: *Set,
-    rec: *const model.ResponseRecord,
-    now: i64,
-    only: ?usize,
-) void {
-    std.debug.assert(!s.off);
-    if (only) |i| std.debug.assert(i < s.count);
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    defer arena.deinit();
-    const a = arena.allocator();
-    // Numbers stay text, so 12.50 keeps its trailing zero and a long one its digits.
-    const root = std.json.parseFromSliceLeaky(std.json.Value, a, rec.body_text, .{
-        .parse_numbers = false,
-    }) catch return;
-    const at = if (rec.sent_at > 0) rec.sent_at else now;
-    for (s.watches[0..s.count], 0..) |*w, i| {
-        if (only) |o| if (o != i) continue;
-        const raw = scalar(a, root, w.path.slice()) orelse continue;
-        w.record(Entry.of(at, raw));
-        if (unit_of(root, w.path.slice())) |u| w.unit.set(u);
+    var any = false;
+    for (s.watches[0..s.count]) |*w| {
+        const got = job.get(w.path.slice()) orelse continue;
+        var e = got.entry;
+        e.at_ms = at;
+        w.record(e);
+        if (got.unit.len > 0) w.unit.set(got.unit);
+        any = true;
     }
-}
-
-// The text of the scalar at `path`: a string's contents, a number as written, true, false
-// or null. Objects, arrays and a missing path have none.
-fn scalar(a: std.mem.Allocator, root: std.json.Value, path: []const u8) ?[]const u8 {
-    const v = if (path.len == 0) root else assert_eval.navigate(root, path) orelse return null;
-    return switch (v) {
-        .string, .number_string => |s| s,
-        .bool => |b| if (b) "true" else "false",
-        .null => "null",
-        .integer => |n| std.fmt.allocPrint(a, "{d}", .{n}) catch null,
-        .float, .array, .object => null,
-    };
-}
-
-// A "currency" beside the value, as {"value": "10.00", "currency": "IDR"} sends it: a short
-// code of letters, or nothing.
-fn unit_of(root: std.json.Value, path: []const u8) ?[]const u8 {
-    const dot = std.mem.lastIndexOfScalar(u8, path, '.');
-    const leaf = if (dot) |d| path[d + 1 ..] else path;
-    if (leaf.len == 0 or std.mem.indexOfScalar(u8, leaf, '[') != null) return null;
-    if (std.mem.eql(u8, leaf, "currency")) return null;
-    const up = if (dot) |d| path[0..d] else "";
-    const parent = if (up.len > 0) assert_eval.navigate(root, up) orelse return null else root;
-    if (parent != .object) return null;
-    const c = parent.object.get("currency") orelse return null;
-    if (c != .string) return null;
-    if (c.string.len == 0 or c.string.len > watch_set.UNIT_MAX) return null;
-    for (c.string) |ch| if (!std.ascii.isAlphabetic(ch)) return null;
-    return c.string;
+    std.debug.assert(s.count <= watch_set.MAX_WATCHES);
+    return any;
 }
 
 fn save_active(app: *App) void {
     const s = active(app) orelse return;
-    watch_file.save(app.sys, base(), s);
+    save(app, s);
 }
 
 // The Watch switch in the response bar: off, the request records nothing and shows nothing.
@@ -234,11 +231,27 @@ pub fn toggle_cards(app: *App) void {
     save_active(app);
 }
 
-// A card's menu: its history starts over, or the value is no longer watched.
-pub fn reset(app: *App, i: usize) void {
+// A card's Clear History asks first; the watch is found again by its path when confirmed.
+var clearing: watch_set.Text(watch_set.PATH_MAX) = .{};
+
+pub fn ask_clear(app: *App, i: usize) void {
     const s = active(app) orelse return;
     if (i >= s.count) return;
+    clearing = s.watches[i].path;
+    confirm_dialog.ask(
+        app,
+        "Clear this value's history?",
+        "Its earlier sends go; it is still watched from the next one.",
+        zigui.on(App, clear_confirmed),
+    );
+    app.confirm.confirm_label = "Clear History";
+}
+
+fn clear_confirmed(app: *App) void {
+    const s = active(app) orelse return;
+    const i = s.find(clearing.slice()) orelse return;
     s.watches[i].count = 0;
+    s.watches[i].trimmed = false;
     save_active(app);
     app.toast("History cleared", .default);
 }
@@ -273,57 +286,41 @@ test "a picked value's path reads as a body path" {
     try testing.expect(body_path("res.status") == null);
 }
 
-fn response(status: u16, body: []const u8, sent_at: i64) model.ResponseRecord {
-    return .{
-        .status_code = status,
-        .status_text = "",
-        .duration_ms = 1,
-        .size_bytes = body.len,
-        .body_text = body,
-        .sent_at = sent_at,
-    };
+fn found_job(s: *const Set, body: []const u8) Job {
+    var job: Job = .{};
+    job.capture(s);
+    watch_extract.run(&job, testing.allocator, body);
+    return job;
 }
 
-fn test_set() !*Set {
+test "a landed send records what its worker found, at the send's time" {
     const s = try testing.allocator.create(Set);
-    s.reset("ws", "r1");
-    return s;
-}
-
-test "each landed response records what it says at every watched path" {
-    const s = try test_set();
     defer testing.allocator.destroy(s);
-    _ = s.add("data.amount.value");
-    _ = s.add("data.code");
-    _ = s.add("data.gone");
-    const body =
-        \\{"data": {"amount": {"value": 12.50, "currency": "IDR"}, "code": "A1"}}
-    ;
-    const rec = response(200, body, 5);
-    record_all(testing.allocator, s, &rec, 99, null);
-    try testing.expectEqualStrings("12.50", s.watches[0].entries[0].value());
-    try testing.expectEqualStrings("IDR", s.watches[0].unit.slice());
-    try testing.expectEqual(@as(i64, 5), s.watches[0].entries[0].at_ms);
-    try testing.expectEqualStrings("A1", s.watches[1].entries[0].value());
-    try testing.expectEqual(@as(u16, 0), s.watches[2].count); // not in this body
-    record_all(testing.allocator, s, &rec, 99, 1);
-    try testing.expectEqual(@as(u16, 1), s.watches[0].count);
-    try testing.expectEqual(@as(u16, 2), s.watches[1].count);
+    s.reset("ws", "r1");
+    _ = s.add("a.value");
+    _ = s.add("gone");
+    const job = found_job(s, "{\"a\": {\"value\": \"9.90\", \"currency\": \"EUR\"}}");
+    try testing.expect(land(s, true, &job, 77));
+    try testing.expectEqualStrings("9.90", s.watches[0].entries[0].value());
+    try testing.expectEqual(@as(i64, 77), s.watches[0].entries[0].at_ms);
+    try testing.expectEqualStrings("EUR", s.watches[0].unit.slice());
+    try testing.expectEqual(@as(u16, 0), s.watches[1].count);
 }
 
 test "with watching off, for the request or in Settings, a send records nothing" {
-    const s = try test_set();
+    const s = try testing.allocator.create(Set);
     defer testing.allocator.destroy(s);
+    s.reset("ws", "r1");
     _ = s.add("n");
-    const rec = response(200, "{\"n\": 1}", 0);
+    const job = found_job(s, "{\"n\": 1}");
     s.off = true;
-    try testing.expect(!land(testing.allocator, s, true, &rec, 1));
+    try testing.expect(!land(s, true, &job, 1));
     try testing.expectEqual(@as(u16, 0), s.watches[0].count);
     s.off = false;
-    try testing.expect(!land(testing.allocator, s, false, &rec, 1));
+    try testing.expect(!land(s, false, &job, 1));
     try testing.expectEqual(@as(u16, 0), s.watches[0].count);
-    const failed = response(0, "{\"n\": 2}", 0);
-    try testing.expect(!land(testing.allocator, s, true, &failed, 1));
-    try testing.expect(land(testing.allocator, s, true, &rec, 1));
+    const none: Job = .{};
+    try testing.expect(!land(s, true, &none, 1)); // a failed send: the worker found nothing
+    try testing.expect(land(s, true, &job, 1));
     try testing.expectEqual(@as(u16, 1), s.watches[0].count);
 }

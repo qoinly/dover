@@ -73,18 +73,42 @@ fn on_pick_value(ctx: ?*anyopaque, offset: usize) void {
     var arena = std.heap.ArenaAllocator.init(app.sys.gpa);
     defer arena.deinit();
     // Only a value opens the menu; a tap on punctuation or a key does nothing.
-    if (pick_at(arena.allocator(), text, offset) == null) return;
+    const hit = pick_at(arena.allocator(), text, offset) orelse return;
+    remember_path(app.editors.resp_rev, offset, hit.path);
     overlay.open_resp_pick(app, offset);
+}
+
+// The open menu's value path, found once when it opened (the menu is built every frame, and
+// the walk to a value deep in a large body is not free). Keyed by the response's revision and
+// the byte, as the hover cache is.
+var menu_rev: u64 = std.math.maxInt(u64);
+var menu_off: usize = 0;
+var menu_path_buf: [1024]u8 = undefined;
+var menu_path_len: usize = 0;
+
+fn remember_path(rev: u64, offset: usize, path: []const u8) void {
+    std.debug.assert(path.len > 0);
+    if (path.len > menu_path_buf.len) {
+        menu_rev = std.math.maxInt(u64); // too long to keep: found again when asked
+        return;
+    }
+    @memcpy(menu_path_buf[0..path.len], path);
+    menu_path_len = path.len;
+    menu_rev = rev;
+    menu_off = offset;
 }
 
 pub const PickAction = enum { assert, copy_value, copy_path, watch };
 
 // The assertion path of the value at `offset` ("res.body.a[0]"), for the menu's labels.
 pub fn pick_path(a: std.mem.Allocator, app: *App, offset: usize) ?[]const u8 {
+    const rev = app.editors.resp_rev;
+    if (rev == menu_rev and offset == menu_off) return menu_path_buf[0..menu_path_len];
     const text = app.editors.resp.buf.slice();
     if (offset >= text.len) return null;
     const hit = pick_at(a, text, offset) orelse return null;
     std.debug.assert(hit.path.len > 0);
+    remember_path(rev, offset, hit.path);
     return hit.path;
 }
 
@@ -105,7 +129,11 @@ pub fn pick_action(app: *App, offset: usize, what: PickAction) void {
             zigui.set_clipboard(hit.path);
             return app.toast("Path copied", .success);
         },
-        .watch => return watch.toggle_value(app, hit.path),
+        .watch => return watch.toggle_value(app, .{
+            .path = hit.path,
+            .value = hit.value,
+            .number = is_number(hit.raw),
+        }),
     }
     const set = &app.editors.assert_set;
     if (set.count >= set.rows.len) return app.toast("Assert table is full", .destructive);
@@ -156,7 +184,13 @@ fn value_at(app: *App, offset: usize) ?[2]u32 {
     };
 }
 
-const Hit = struct { path: []const u8, value: []const u8 };
+const Hit = struct { path: []const u8, value: []const u8, raw: []const u8 };
+
+// A raw scalar that JSON writes as a number (not a string, true, false or null).
+fn is_number(raw: []const u8) bool {
+    std.debug.assert(raw.len > 0);
+    return raw[0] == '-' or std.ascii.isDigit(raw[0]);
+}
 
 // Find the scalar JSON value whose token spans `offset` in the pretty-printed body, and its path
 // (res.body.a.b[0]...). A small position-tracking walk, since std.json gives no byte spans. The
@@ -173,7 +207,7 @@ fn pick_at(a: std.mem.Allocator, text: []const u8, offset: usize) ?Hit {
     };
     std.debug.assert(w.found_depth <= PICK_DEPTH);
     std.debug.assert(v.len > 0);
-    return .{ .path = path.items, .value = scalar_value(a, v) };
+    return .{ .path = path.items, .value = scalar_value(a, v), .raw = v };
 }
 
 // Nesting a click looks through: deeper than this the walk gives up rather than run the stack
