@@ -59,7 +59,15 @@ fn pills(f: *Frame, app: *App, resp: *const model.ResponseRecord) *Node {
     else
         null;
     kids.append(f.arena, pill(f, app, .tests, tests_label, resp.tests.len > 0, failed > 0)) catch {};
-    return zigui.row(.{ .cross = .center, .gap = .{ .px = 2 } }, kids.toOwnedSlice(f.arena) catch &.{});
+    // min_width 0 + clip: on a narrow pane the last pills are cut, never the status or the
+    // actions on the right.
+    const out = kids.toOwnedSlice(f.arena) catch &.{};
+    return zigui.row(.{
+        .cross = .center,
+        .gap = .{ .px = 2 },
+        .min_width = 0,
+        .clip = true,
+    }, out);
 }
 
 fn num(f: *Frame, n: usize) []const u8 {
@@ -109,8 +117,10 @@ fn right_cluster(f: *Frame, app: *App, resp: *const model.ResponseRecord) *Node 
     // Low-priority items hide as the main panel (window minus sidebar) narrows. Always kept:
     // Preview/Raw, status, actions; dropped first: duration and size, then the body-type select.
     const avail = f.size.width - (if (app.sidebar_collapsed) @as(f32, 0) else app.sidebar_w);
-    const show_meta = avail >= 800;
-    const show_type = avail >= 680;
+    // The Watch controls take room of their own, more while "Show Watched (N)" is up.
+    const watch_w = watch_view.bar_width(app);
+    const show_meta = avail >= 800 + watch_w;
+    const show_type = avail >= 680 + watch_w;
 
     const cur = app.response_body_type orelse body_type.current(resp);
     var kids: std.ArrayList(*Node) = .empty;
@@ -125,7 +135,7 @@ fn right_cluster(f: *Frame, app: *App, resp: *const model.ResponseRecord) *Node 
             .click_ctx = app,
         })) catch {};
     }
-    if (watch_view.bar_controls(f, app)) |w| kids.append(f.arena, w) catch {};
+    if (watch_view.bar_controls(f, app, avail >= 760)) |w| kids.append(f.arena, w) catch {};
     kids.append(f.arena, zigui.text(status, .{ .size = 12, .weight = .semi_bold, .truncate = true, .color = color_maps.status_color(resp.status_code, t) })) catch {};
     // Latency + size stay put (hover reveals the timeline / size breakdown HUDs); they shed their
     // text and collapse to a bare icon when the pane is narrow.

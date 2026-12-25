@@ -31,8 +31,7 @@ pub fn view(f: *Frame, app: *App) *Node {
     });
 }
 
-const watch_note = "Values you watch in a response are recorded on each send, on this " ++
-    "device only. Never synced or exported.";
+const watch_note = "Recorded on each send, on this device only. Never synced or exported.";
 
 fn stepper(f: *Frame, comptime what: []const u8, label: []const u8, dec: zigui.ClickFn, inc: zigui.ClickFn) *Node {
     _ = f;

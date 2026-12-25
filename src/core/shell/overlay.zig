@@ -300,11 +300,18 @@ fn watch_actions(f: *Frame, app: *App, items: *std.ArrayList(MenuEntry)) void {
     std.debug.assert(is_touch);
     const s = watch.active(app) orelse return;
     if (s.count == 0) return;
-    if (s.hidden and !s.off) items.append(f.arena, .{
-        .id = "resp-watch-show",
-        .label = "Show Watched Values",
-        .icon = .eye,
-    }) catch {};
+    if (!s.off) {
+        const show = std.fmt.allocPrint(f.arena, "Show Watched ({d})", .{s.count}) catch "";
+        items.append(f.arena, if (s.hidden) .{
+            .id = "resp-watch-show",
+            .label = show,
+            .icon = .eye,
+        } else .{
+            .id = "resp-watch-hide",
+            .label = "Hide Watched Values",
+            .icon = .eye_slash,
+        }) catch {};
+    }
     items.append(f.arena, .{
         .id = "resp-watch-toggle",
         .label = if (s.off) "Watch Values" else "Stop Watching Values",
@@ -491,6 +498,7 @@ fn on_select(app: *App, id: []const u8) void {
         }
         if (std.mem.eql(u8, id, "resp-share")) return share_image.open(app);
         if (std.mem.eql(u8, id, "resp-watch-show")) return watch.show(app);
+        if (std.mem.eql(u8, id, "resp-watch-hide")) return watch.hide(app);
         if (std.mem.eql(u8, id, "resp-watch-toggle")) return watch.toggle_request(app);
         if (std.mem.eql(u8, id, "resp-clear")) {
             return kept.clear_active(app);

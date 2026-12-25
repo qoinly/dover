@@ -197,7 +197,7 @@ fn add(f: *Frame, kids: *std.ArrayList(*Node), n: *Node) void {
 
 // A setting with a switch: on iOS the switch takes the tap, on Android the whole row does
 // (and explains the setting under its title).
-const watch_note = "Recorded on each send, on this device only. Never synced.";
+const watch_note = "Recorded on each send, on this device only. Never synced or exported.";
 
 fn watch_tile(f: *Frame, app: *App) *Node {
     const on = app.settings.watch_values;
