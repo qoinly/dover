@@ -471,13 +471,45 @@ fn connect_posix(address: net.IpAddress) anyerror!net.Stream {
     const fd: posix.fd_t = @intCast(rc);
     errdefer std.Io.Threaded.closeFd(fd);
     if (darwin) _ = posix.system.fcntl(fd, posix.F.SETFD, @as(usize, posix.FD_CLOEXEC));
+    var interrupted = false;
     while (true) {
         const e = posix.errno(posix.system.connect(fd, &sa.any, len));
-        if (e == .INTR) continue;
+        switch (e) {
+            .INTR => {
+                interrupted = true;
+                continue;
+            },
+            // Called again after a signal, the connect the first call began goes on: it is
+            // made already, or still on its way.
+            .ISCONN => if (interrupted) break,
+            .ALREADY, .INPROGRESS => if (interrupted) {
+                try wait_connected(fd);
+                break;
+            },
+            else => {},
+        }
         if (connect_error(e)) |err| return err;
         break;
     }
     return .{ .socket = .{ .handle = fd, .address = address } };
+}
+
+// Waits for a connect already on its way, then gives its outcome as connect would have.
+fn wait_connected(fd: std.posix.fd_t) ConnectError!void {
+    const posix = std.posix;
+    var pfd = [1]posix.pollfd{.{ .fd = fd, .events = posix.POLL.OUT, .revents = 0 }};
+    while (true) {
+        const e = posix.errno(posix.system.poll(&pfd, 1, -1));
+        if (e == .INTR) continue;
+        if (e != .SUCCESS) return error.Unexpected;
+        break;
+    }
+    var so_error: i32 = 0;
+    var n: posix.socklen_t = @sizeOf(i32);
+    const out: [*]u8 = @ptrCast(&so_error);
+    const opt = posix.system.getsockopt(fd, posix.SOL.SOCKET, posix.SO.ERROR, out, &n);
+    if (posix.errno(opt) != .SUCCESS) return error.Unexpected;
+    if (connect_error(@fromBackingInt(@intCast(so_error)))) |err| return err;
 }
 
 const ConnectError = error{
