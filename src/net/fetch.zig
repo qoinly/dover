@@ -107,6 +107,10 @@ pub fn kind_of(name: []const u8, connected: bool) FailKind {
     for (lookup) |part| if (has(name, part)) return .dns;
     if (eql(u8, name, "NetworkUnreachable") or eql(u8, name, "NetworkDown")) return .offline;
     if (eql(u8, name, "NetworkSubsystemFailed")) return .offline;
+    // The network went away mid-connect (airplane mode), or the system won't let the app use it.
+    if (eql(u8, name, "ConnectionAborted") or eql(u8, name, "PermissionDenied")) return .offline;
+    // An errno nobody names, before any connection: the network, not the server.
+    if (eql(u8, name, "Unexpected")) return if (connected) .other else .offline;
     if (has(name, "Tls") or has(name, "Certificate") or has(name, "Handshake")) return .tls;
     if (eql(u8, name, "BodyTooLarge")) return .too_large;
     if (eql(u8, name, "Timeout")) return if (connected) .timeout else .blocked;
@@ -141,6 +145,11 @@ test "a failed request's error name says what kind of failure it was" {
         .{ "CertificateHostMismatch", true, .tls },
         .{ "BodyTooLarge", true, .too_large },
         .{ "EndOfStream", true, .other },
+        .{ "ConnectionAborted", false, .offline },
+        .{ "PermissionDenied", false, .offline },
+        .{ "Unexpected", false, .offline },
+        .{ "Unexpected", true, .other },
+        .{ "AccessDenied", false, .other },
         .{ "OutOfMemory", false, .other },
     };
     for (cases) |c| try t.expectEqual(c[2], kind_of(c[0], c[1]));

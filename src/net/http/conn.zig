@@ -436,7 +436,108 @@ fn slow_last(addrs: []net.IpAddress, now: i96) void {
 const ConnectFn = *const fn (io: std.Io, address: net.IpAddress) anyerror!net.Stream;
 
 fn connect_ip(io: std.Io, address: net.IpAddress) anyerror!net.Stream {
-    return address.connect(io, .{ .mode = .stream });
+    if (builtin.os.tag == .windows) return address.connect(io, .{ .mode = .stream });
+    return connect_posix(address);
+}
+
+// std's connect takes a connect the network aborted (CONNABORTED: airplane mode switched on
+// mid-connect) or one the system won't let the app make (PERM: Android without network access)
+// for a programmer bug, a panic in a debug build. Both are a network the app can't use, so the
+// connect is made here and every errno it can give is an error of its own.
+fn connect_posix(address: net.IpAddress) anyerror!net.Stream {
+    const posix = std.posix;
+    const Sa = extern union { any: posix.sockaddr, in: posix.sockaddr.in, in6: posix.sockaddr.in6 };
+    var sa: Sa = undefined;
+    const len: posix.socklen_t = switch (address) {
+        .ip4 => |a| blk: {
+            sa.in = .{ .port = std.mem.nativeToBig(u16, a.port), .addr = @bitCast(a.bytes) };
+            break :blk @sizeOf(posix.sockaddr.in);
+        },
+        .ip6 => |a| blk: {
+            sa.in6 = .{
+                .port = std.mem.nativeToBig(u16, a.port),
+                .flowinfo = a.flow,
+                .addr = a.bytes,
+                .scope_id = a.interface.index,
+            };
+            break :blk @sizeOf(posix.sockaddr.in6);
+        },
+    };
+    const family: u32 = if (address == .ip4) posix.AF.INET else posix.AF.INET6;
+    const darwin = comptime builtin.os.tag.isDarwin();
+    const cloexec: u32 = if (darwin) 0 else posix.SOCK.CLOEXEC;
+    const rc = posix.system.socket(family, posix.SOCK.STREAM | cloexec, posix.IPPROTO.TCP);
+    if (posix.errno(rc) != .SUCCESS) return error.SystemResources;
+    const fd: posix.fd_t = @intCast(rc);
+    errdefer std.Io.Threaded.closeFd(fd);
+    if (darwin) _ = posix.system.fcntl(fd, posix.F.SETFD, @as(usize, posix.FD_CLOEXEC));
+    while (true) {
+        const e = posix.errno(posix.system.connect(fd, &sa.any, len));
+        if (e == .INTR) continue;
+        if (connect_error(e)) |err| return err;
+        break;
+    }
+    return .{ .socket = .{ .handle = fd, .address = address } };
+}
+
+const ConnectError = error{
+    ConnectionRefused,
+    ConnectionResetByPeer,
+    ConnectionAborted,
+    ConnectionTimedOut,
+    HostUnreachable,
+    NetworkUnreachable,
+    NetworkDown,
+    PermissionDenied,
+    AccessDenied,
+    AddressUnavailable,
+    AddressFamilyUnsupported,
+    Unexpected,
+};
+
+// The error a connect's errno stands for; null when it connected.
+fn connect_error(e: std.posix.E) ?ConnectError {
+    return switch (e) {
+        .SUCCESS => null,
+        .CONNREFUSED => error.ConnectionRefused,
+        .CONNRESET => error.ConnectionResetByPeer,
+        .CONNABORTED => error.ConnectionAborted,
+        .TIMEDOUT => error.ConnectionTimedOut,
+        .HOSTUNREACH => error.HostUnreachable,
+        .NETUNREACH => error.NetworkUnreachable,
+        .NETDOWN => error.NetworkDown,
+        .PERM => error.PermissionDenied,
+        .ACCES => error.AccessDenied,
+        .ADDRNOTAVAIL => error.AddressUnavailable,
+        .AFNOSUPPORT => error.AddressFamilyUnsupported,
+        else => error.Unexpected,
+    };
+}
+
+test "every errno a connect gives is an error, none a panic" {
+    const t = std.testing;
+    try t.expectEqual(@as(?ConnectError, null), connect_error(.SUCCESS));
+    try t.expectEqual(@as(?ConnectError, error.ConnectionAborted), connect_error(.CONNABORTED));
+    try t.expectEqual(@as(?ConnectError, error.PermissionDenied), connect_error(.PERM));
+    try t.expectEqual(@as(?ConnectError, error.NetworkUnreachable), connect_error(.NETUNREACH));
+    try t.expectEqual(@as(?ConnectError, error.HostUnreachable), connect_error(.HOSTUNREACH));
+    try t.expectEqual(@as(?ConnectError, error.ConnectionTimedOut), connect_error(.TIMEDOUT));
+    try t.expectEqual(@as(?ConnectError, error.ConnectionRefused), connect_error(.CONNREFUSED));
+    try t.expectEqual(@as(?ConnectError, error.Unexpected), connect_error(.BADF));
+    try t.expectEqual(@as(?ConnectError, error.Unexpected), connect_error(.NOTSOCK));
+}
+
+test "the own connect reaches a listening port and is refused by a closed one" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const any = try net.IpAddress.parseIp4("127.0.0.1", 0);
+    var server = try any.listen(io, .{});
+    const port = server.socket.address.getPort();
+    const to = try net.IpAddress.parseIp4("127.0.0.1", port);
+    const s = try connect_posix(to);
+    s.close(io);
+    server.deinit(io);
+    try std.testing.expectError(error.ConnectionRefused, connect_posix(to));
 }
 
 // The connects of one race. Each attempt runs on a thread of its own; the race and every
