@@ -122,9 +122,7 @@ pub fn sparkline(
         .gutter = 0, // no labels: the line starts at the chart's left edge
         .edge = true,
         .fill = filled,
-        // A solid fill: the gradient is shaded per vertex, which seams across a segment's
-        // two triangles where the line turns steeply.
-        .gradient = false,
+        .gradient = filled,
     }, height)});
 }
 
