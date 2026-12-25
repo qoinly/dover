@@ -392,18 +392,15 @@ fn drop_orphans(
     vars: []const model.Variable,
     variants: []const model.Variant,
 ) Error![]const model.Variable {
+    var kept: std.StringHashMapUnmanaged(void) = .empty;
+    for (variants) |vt| try kept.put(a, vt.id, {});
     var out: std.ArrayListUnmanaged(model.Variable) = .empty;
     for (vars) |v| {
-        if (v.variant_id.len > 0 and !has_variant(variants, v.variant_id)) continue;
+        if (v.variant_id.len > 0 and !kept.contains(v.variant_id)) continue;
         try out.append(a, v);
     }
     std.debug.assert(out.items.len <= vars.len);
     return out.toOwnedSlice(a);
-}
-
-fn has_variant(variants: []const model.Variant, id: []const u8) bool {
-    for (variants) |vt| if (std.mem.eql(u8, vt.id, id)) return true;
-    return false;
 }
 
 fn txt(v: sqlite.Value) []const u8 {
