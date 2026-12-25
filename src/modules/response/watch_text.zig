@@ -157,42 +157,20 @@ fn capital(a: std.mem.Allocator, s: []const u8) []const u8 {
     return out;
 }
 
-// The lines under a value: how long after the last send it came and what that makes per
-// minute, then the change over the kept history. A value that isn't a number says only
-// whether it changed.
+// The lines under a value: the caption, then the change over the kept history. The rate is
+// left out: the figures under the chart show it.
 pub fn detail_lines(a: std.mem.Allocator, w: *const watch_set.Watch) []const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     const su = watch_set.summary(w) orelse return out.items;
-    const st = su.last;
-    if (st.first) {
-        out.append(a, "First send") catch {};
-        return out.items;
-    }
-    const gap = gap_words(a, st.gap_ms orelse 0);
-    const went = if (st.change) |c| c.sign() != 0 else false;
-    if (went) {
-        const pm = if (st.per_minute) |p| signed(a, p) else "";
-        const first = if (pm.len > 0)
-            std.fmt.allocPrint(a, "{s} after the last send, {s} / min", .{ gap, pm })
-        else
-            std.fmt.allocPrint(a, "{s} after the last send", .{gap});
-        out.append(a, capital(a, first catch "")) catch {};
-    } else {
-        const words = if (su.never_changed)
-            std.fmt.allocPrint(a, "Unchanged across {d} sends", .{su.sends})
-        else if (st.same)
-            std.fmt.allocPrint(a, "Same as the last send, {s} earlier", .{gap})
-        else
-            std.fmt.allocPrint(a, "Changed since the last send, {s} earlier", .{gap});
-        out.append(a, words catch "") catch {};
-    }
+    out.append(a, caption(a, w)) catch {};
+    if (su.last.first) return out.items;
     if (su.since_first) |d| if (d.sign() != 0) {
         out.append(a, over_history(a, d, w)) catch {};
     };
     return out.items;
 }
 
-// The one line under a value's big figure on a phone: how long after the last send it came, or
+// The one line under a value's big figure: how long after the last send it came, or
 // whether it stayed the same. The rate is left out: the figures beside it show it.
 pub fn caption(a: std.mem.Allocator, w: *const watch_set.Watch) []const u8 {
     const su = watch_set.summary(w) orelse return "";
@@ -258,14 +236,14 @@ fn watch_of(values: []const []const u8, gaps: []const i64) !*watch_set.Watch {
     return w;
 }
 
-test "the card's words: after the last send, per minute, and since the first" {
+test "the card's words: after the last send and since the first" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const w = try watch_of(&.{ "10.00", "9.50" }, &.{ 0, 120_000 });
     defer testing.allocator.destroy(w);
     const lines = detail_lines(a, w);
-    try testing.expectEqualStrings("2m 0s after the last send, -0.25 / min", lines[0]);
+    try testing.expectEqualStrings("2m 0s after the last send", lines[0]);
     try testing.expectEqualStrings("-0.50 since the first send", lines[1]);
     w.trimmed = true;
     try testing.expectEqualStrings("-0.50 over 2 sends", detail_lines(a, w)[1]);
