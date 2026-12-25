@@ -58,8 +58,8 @@ pub const Plan = struct {
     more_tabs: bool = false,
 };
 
-// What this frame's bar shed, for the actions menu to offer instead.
-pub var shed: Plan = .{};
+// What this frame's bar shows (a false field was shed), for the actions menu to offer the rest.
+pub var shown: Plan = .{};
 
 pub const Measure = struct {
     ctx: ?*const anyopaque,
@@ -151,7 +151,7 @@ pub fn view(f: *Frame, app: *App, resp: *const model.ResponseRecord) *Node {
     const avail = f.size.width - (if (app.sidebar_collapsed) @as(f32, 0) else app.sidebar_w);
     const m: Measure = .{ .ctx = f, .width = frame_width };
     const p = plan(m, in, avail);
-    shed = p;
+    shown = p;
     return bar(f.arena, f.theme, in, p, app);
 }
 

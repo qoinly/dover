@@ -295,7 +295,8 @@ fn resp_actions_items(f: *Frame, app: *App) []const MenuEntry {
     items.append(f.arena, .{ .kind = .item, .id = "resp-share", .label = "Share as image", .icon = .image }) catch {};
     items.append(f.arena, .{ .kind = .separator }) catch {};
     if (!is_touch) shed_view_items(f, app, &items);
-    if (is_touch or !meta_bar.shed.watch) watch_actions(f, app, &items);
+    if (!is_touch) shed_type_items(f, app, &items);
+    if (is_touch or !meta_bar.shown.watch) watch_actions(f, app, &items);
     items.append(f.arena, .{ .kind = .item, .id = "resp-clear", .label = "Clear response", .icon = .trash }) catch {};
     return items.toOwnedSlice(f.arena) catch &.{};
 }
@@ -305,7 +306,7 @@ fn resp_section_items(f: *Frame, app: *App) []const MenuEntry {
     const all = std.enums.values(ResponseSection);
     var items: std.ArrayList(MenuEntry) = .empty;
     for (all, 0..) |sec, i| {
-        if (meta_bar.shed.tab[i]) continue;
+        if (meta_bar.shown.tab[i]) continue;
         items.append(f.arena, .{
             .kind = .radio,
             .id = @tagName(sec),
@@ -318,13 +319,44 @@ fn resp_section_items(f: *Frame, app: *App) []const MenuEntry {
 
 // Preview and Raw, when a narrow bar gave up its toggle for them.
 fn shed_view_items(f: *Frame, app: *App, items: *std.ArrayList(MenuEntry)) void {
-    if (meta_bar.shed.view_toggle) return;
+    if (meta_bar.shown.view_toggle) return;
     const raw = app.response_view == .raw;
     const views = [_]MenuEntry{
         .{ .kind = .radio, .id = "resp-view-preview", .label = "Preview", .checked = !raw },
         .{ .kind = .radio, .id = "resp-view-raw", .label = "Raw", .checked = raw },
     };
     items.appendSlice(f.arena, &views) catch {};
+    items.append(f.arena, .{ .kind = .separator }) catch {};
+}
+
+// The body type, when a narrow bar gave up its select: the select's own choices, as a
+// submenu. Ids are static: the menu's frame is gone by the time one is picked.
+const TYPE_PREFIX = "resp-type:";
+const type_ids = blk: {
+    var out: [body_type.labels.len][]const u8 = undefined;
+    for (body_type.labels, 0..) |l, i| out[i] = TYPE_PREFIX ++ l;
+    break :blk out;
+};
+
+fn shed_type_items(f: *Frame, app: *App, items: *std.ArrayList(MenuEntry)) void {
+    if (meta_bar.shown.type_select) return;
+    const r = active_response(app) orelse return;
+    const cur = app.response_body_type orelse body_type.current(r);
+    var kids: [body_type.labels.len]MenuEntry = undefined;
+    for (body_type.labels, 0..) |l, i| kids[i] = .{
+        .kind = .radio,
+        .id = type_ids[i],
+        .label = l,
+        .icon = body_type.icon(l),
+        .checked = std.mem.eql(u8, l, cur),
+    };
+    const children = f.arena.dupe(MenuEntry, &kids) catch return;
+    items.append(f.arena, .{
+        .kind = .submenu,
+        .label = "Body Type",
+        .icon = body_type.icon(cur),
+        .children = children,
+    }) catch {};
     items.append(f.arena, .{ .kind = .separator }) catch {};
 }
 
@@ -539,6 +571,12 @@ fn on_select(app: *App, id: []const u8) void {
         }
         if (std.mem.eql(u8, id, "resp-share")) return share_image.open(app);
         if (std.mem.eql(u8, id, "resp-watch-show")) return watch.show(app);
+        if (std.mem.startsWith(u8, id, TYPE_PREFIX)) {
+            for (body_type.labels) |l| if (std.mem.eql(u8, id[TYPE_PREFIX.len..], l)) {
+                app.response_body_type = l; // the static label, as the select sets it
+            };
+            return;
+        }
         if (std.mem.eql(u8, id, "resp-view-preview")) app.response_view = .preview;
         if (std.mem.eql(u8, id, "resp-view-raw")) app.response_view = .raw;
         if (std.mem.eql(u8, id, "resp-watch-hide")) return watch.hide(app);
