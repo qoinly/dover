@@ -451,3 +451,101 @@ test "a folder that is its own parent stops at the depth limit" {
     try push(a, OrdFolder, &folders, "fld-x", .{ .sort = 0, .id = "fld-x", .name = "x" });
     try testing.expectError(error.BadPage, build_folders(a, "fld-x", &folders, &reqs, 0));
 }
+
+test "a Dover Legacy variant comes with its environments and its own values, and stays with its workspace" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ws = "019e2eef-fcd1-741e-b5d8-32857f9ec584"; // a Legacy id is a UUID
+    const col_id = "019e2eef-fcd1-741e-b5d8-000000000c01";
+    const env_id = "019e2eef-fcd1-741e-b5d8-000000000e01";
+    const var_id = "019e2eef-fcd1-741e-b5d8-000000000a01";
+    var ws_of: std.StringHashMapUnmanaged([]const u8) = .empty;
+    try ws_of.put(a, ws, ws);
+    try ws_of.put(a, col_id, ws);
+    try ws_of.put(a, env_id, ws);
+    try ws_of.put(a, "other-collection", "other-workspace");
+
+    const vt_cols = [_][]const u8{
+        "id",
+        "scope_type",
+        "scope_id",
+        "name",
+        "sort_order",
+    };
+    var vt_rows = [_]sqlite.Row{
+        .{ .cols = try a.dupe(sqlite.Value, &.{
+            .{ .text = var_id },
+            .{ .text = "collection" },
+            .{ .text = col_id },
+            .{ .text = "ITP" },
+            .{ .int = 0 },
+        }) },
+        .{ .cols = try a.dupe(sqlite.Value, &.{
+            .{ .text = "elsewhere" },
+            .{ .text = "collection" },
+            .{ .text = "other-collection" },
+            .{ .text = "TEST" },
+            .{ .int = 1 },
+        }) },
+    };
+    const ve_cols = [_][]const u8{ "variant_id", "environment_id" };
+    var ve_rows = [_]sqlite.Row{.{ .cols = try a.dupe(sqlite.Value, &.{
+        .{ .text = var_id },
+        .{ .text = env_id },
+    }) }};
+    const vt: Table = .{ .rows = &vt_rows, .cols = &vt_cols };
+    const ve: Table = .{ .rows = &ve_rows, .cols = &ve_cols };
+
+    const got = try read_variants(a, &vt, &ve, ws, ws_of);
+    try testing.expectEqual(@as(usize, 1), got.len);
+    try testing.expectEqualStrings(var_id, got[0].id);
+    try testing.expectEqualStrings("ITP", got[0].name);
+    try testing.expectEqual(model.Scope.collection, got[0].scope_type);
+    try testing.expectEqualStrings(col_id, got[0].scope_id);
+    try testing.expectEqual(@as(usize, 1), got[0].environment_ids.len);
+    try testing.expectEqualStrings(env_id, got[0].environment_ids[0]);
+
+    // A value written for that variant keeps the link, so it applies only when ITP is picked.
+    const v_cols = [_][]const u8{
+        "id",
+        "scope_type",
+        "scope_id",
+        "variant_id",
+        "name",
+        "value_plain",
+        "is_secret",
+        "enabled",
+        "sort_order",
+    };
+    var v_rows = [_]sqlite.Row{
+        .{ .cols = try a.dupe(sqlite.Value, &.{
+            .{ .text = "019e2eef-fcd1-741e-b5d8-000000000b01" },
+            .{ .text = "collection" },
+            .{ .text = col_id },
+            .{ .text = var_id },
+            .{ .text = "HOST" },
+            .{ .text = "https://itp.example" },
+            .{ .int = 0 },
+            .{ .int = 1 },
+            .{ .int = 0 },
+        }) },
+        .{ .cols = try a.dupe(sqlite.Value, &.{
+            .{ .text = "019e2eef-fcd1-741e-b5d8-000000000b02" },
+            .{ .text = "collection" },
+            .{ .text = col_id },
+            .null,
+            .{ .text = "HOST" },
+            .{ .text = "https://default.example" },
+            .{ .int = 0 },
+            .{ .int = 1 },
+            .{ .int = 1 },
+        }) },
+    };
+    const vars: Table = .{ .rows = &v_rows, .cols = &v_cols };
+    const vals = try read_variables(a, &vars, @splat(0), ws, ws_of);
+    try testing.expectEqual(@as(usize, 2), vals.len);
+    try testing.expectEqualStrings(var_id, vals[0].variant_id);
+    try testing.expectEqualStrings("https://itp.example", vals[0].value);
+    try testing.expectEqualStrings("", vals[1].variant_id); // the collection's defaults
+}
