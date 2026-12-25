@@ -8,8 +8,8 @@ const find = @import("../../core/widget/find.zig");
 const Editors = @import("../request/Editors.zig");
 const model = @import("../../model/root.zig");
 
-const builtin = @import("builtin");
 const overlay = @import("../../core/shell/overlay.zig");
+const watch = @import("watch.zig");
 const fonts = @import("../../core/theme/fonts.zig");
 const MONO = fonts.mono;
 
@@ -18,9 +18,8 @@ fn focus_resp(app: *App) void {
 }
 
 // Read-only code view of the response body. `spans` colours the body (JSON/XML on Preview); pass an
-// empty slice for plain Raw text. When `pickable` (JSON Preview), a click on a value adds an
-// assertion for it (path == value) on the desktop; on touch a tap opens a menu for it (add the
-// assertion, copy the value or its path).
+// empty slice for plain Raw text. When `pickable` (JSON Preview), a click or a tap on a value
+// opens a menu for it at the caret: copy the value or its path, add an assertion, watch it.
 pub fn view(f: *Frame, app: *App, spans: ?ta.SpanFn, pickable: bool) *Node {
     const ed = zigui.textarea(&app.editors.resp, .{
         .label = "Response body",
@@ -37,11 +36,9 @@ pub fn view(f: *Frame, app: *App, spans: ?ta.SpanFn, pickable: bool) *Node {
         .active_match = find.active_for(app, .resp),
         .font_family = MONO,
         .on_focus = zigui.on(App, focus_resp),
-        // Touch: a tap on a value asks what to do with it (a menu at the tap); the desktop's
-        // click adds the assertion at once, as its hover band promises.
-        .on_pick = if (!pickable) null else if (is_touch) on_touch_pick else on_pick_value,
+        .on_pick = if (pickable) on_pick_value else null,
         .hover_span_fn = if (pickable) hover_span else null,
-        .caret_out = if (is_touch) &app.resp_pick_rect else null,
+        .caret_out = &app.resp_pick_rect,
     });
     const note = cut_note(app);
     if (find.editor_bar(f, app, .resp)) |b| {
@@ -67,17 +64,9 @@ fn cut_note(app: *App) ?*Node {
     return zigui.row(.{ .cross = .center, .pad = .{ .px = 12 }, .height = 30, .shrink = 0 }, &.{t});
 }
 
-// A fresh click in the JSON view: if a value spans the clicked byte, append `res.body.<path> == value`
-// and jump to the Assert tab. ctx is the App (zigui.textarea sets it). Runs as a mouse thunk, so it
-// only touches app state (no frame-ctx calls).
+// A click or tap in the JSON view: on a value, its menu opens. ctx is the App (zigui.textarea
+// sets it). Runs as a pointer thunk, so it only touches app state (no frame-ctx calls).
 fn on_pick_value(ctx: ?*anyopaque, offset: usize) void {
-    const app: *App = @ptrCast(@alignCast(ctx orelse return));
-    pick_action(app, offset, .assert);
-}
-
-const is_touch = builtin.abi.isAndroid() or builtin.os.tag == .ios;
-
-fn on_touch_pick(ctx: ?*anyopaque, offset: usize) void {
     const app: *App = @ptrCast(@alignCast(ctx orelse return));
     const text = app.editors.resp.buf.slice();
     if (offset >= text.len) return;
@@ -88,7 +77,16 @@ fn on_touch_pick(ctx: ?*anyopaque, offset: usize) void {
     overlay.open_resp_pick(app, offset);
 }
 
-pub const PickAction = enum { assert, copy_value, copy_path };
+pub const PickAction = enum { assert, copy_value, copy_path, watch };
+
+// The assertion path of the value at `offset` ("res.body.a[0]"), for the menu's labels.
+pub fn pick_path(a: std.mem.Allocator, app: *App, offset: usize) ?[]const u8 {
+    const text = app.editors.resp.buf.slice();
+    if (offset >= text.len) return null;
+    const hit = pick_at(a, text, offset) orelse return null;
+    std.debug.assert(hit.path.len > 0);
+    return hit.path;
+}
 
 // What a tapped or clicked value is used for: an assertion on it, or its value or path copied.
 pub fn pick_action(app: *App, offset: usize, what: PickAction) void {
@@ -107,6 +105,7 @@ pub fn pick_action(app: *App, offset: usize, what: PickAction) void {
             zigui.set_clipboard(hit.path);
             return app.toast("Path copied", .success);
         },
+        .watch => return watch.toggle_value(app, hit.path),
     }
     const set = &app.editors.assert_set;
     if (set.count >= set.rows.len) return app.toast("Assert table is full", .destructive);

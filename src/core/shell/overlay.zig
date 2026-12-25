@@ -176,11 +176,13 @@ fn menu_view(f: *Frame, app: *App) ?*Node {
             pull_down(f, app, headers_view.row_rect(i), resp_header_items())
         else
             action_sheet(f, app, "Header", null, resp_header_items()),
-        // Touch only: a tapped response value. The rect is the tap, where the editor put its caret.
-        .resp_pick => if (is_cupertino)
-            pull_down(f, app, app.resp_pick_rect, resp_pick_items())
+        // A clicked or tapped response value. The rect is where the editor put its caret.
+        .resp_pick => |off| if (is_cupertino)
+            pull_down(f, app, app.resp_pick_rect, resp_pick_items(f, app, off))
+        else if (is_touch)
+            action_sheet(f, app, "Value", null, resp_pick_items(f, app, off))
         else
-            action_sheet(f, app, "Value", null, resp_pick_items()),
+            menu(f, app, &app.resp_pick_rect, resp_pick_items(f, app, off)),
         // A watched value's card: its ... button.
         .watch_card => |i| if (i >= watch_view.card_rects.len)
             null
@@ -242,13 +244,28 @@ fn resp_header_items() []const MenuEntry {
     return &items;
 }
 
-fn resp_pick_items() []const MenuEntry {
-    const items = comptime [_]MenuEntry{
-        .{ .kind = .item, .id = "pick-assert", .label = "Add Assertion", .icon = .check_circle },
-        .{ .kind = .item, .id = "pick-copy-value", .label = "Copy Value", .icon = .copy },
-        .{ .kind = .item, .id = "pick-copy-path", .label = "Copy Path", .icon = .braces },
+// A picked value's actions. The desktop shows the path beside Copy Path, cut to fit.
+fn resp_pick_items(f: *Frame, app: *App, off: usize) []const MenuEntry {
+    const path = body_view.pick_path(f.arena, app, off) orelse "";
+    const hint = if (is_touch) "" else path_hint(f.arena, watch.body_path(path) orelse path);
+    const watched = watch.is_watched(app, path);
+    const items = [_]MenuEntry{
+        .{ .id = "pick-copy-value", .label = "Copy Value", .icon = .copy },
+        .{ .id = "pick-copy-path", .label = "Copy Path", .icon = .braces, .shortcut = hint },
+        .{ .id = "pick-assert", .label = "Add Assertion", .icon = .check_circle },
+        .{
+            .id = "pick-watch",
+            .label = if (watched) "Stop Watching" else "Watch Value",
+            .icon = if (watched) .eye_slash else .eye,
+        },
     };
-    return &items;
+    return f.arena.dupe(MenuEntry, &items) catch &.{};
+}
+
+fn path_hint(a: std.mem.Allocator, path: []const u8) []const u8 {
+    const max = 22;
+    if (path.len <= max) return path;
+    return std.fmt.allocPrint(a, "{s}...", .{path[0..max]}) catch "";
 }
 
 fn watch_card_items() []const MenuEntry {
@@ -444,6 +461,7 @@ fn on_select(app: *App, id: []const u8) void {
         if (std.mem.eql(u8, id, "pick-assert")) return body_view.pick_action(app, off, .assert);
         if (std.mem.eql(u8, id, "pick-copy-value")) return body_view.pick_action(app, off, .copy_value);
         if (std.mem.eql(u8, id, "pick-copy-path")) return body_view.pick_action(app, off, .copy_path);
+        if (std.mem.eql(u8, id, "pick-watch")) return body_view.pick_action(app, off, .watch);
         return;
     }
 
