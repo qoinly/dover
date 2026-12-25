@@ -48,7 +48,14 @@ fn file_path(buf: []u8, base: []const u8, ws: []const u8, rid: []const u8) ![]co
 // open (the workspace's key may not be here yet), it starts empty and is not to be written
 // over the file (`persist` false). A file that is no frame of this format can never open and
 // goes. A file that can't be read is worth less than a crash or a stuck screen.
-pub fn load(sys: Sys, base: []const u8, key: ?Key, ws: []const u8, rid: []const u8, set: *Set) void {
+pub fn load(
+    sys: Sys,
+    base: []const u8,
+    key: ?Key,
+    ws: []const u8,
+    rid: []const u8,
+    set: *Set,
+) void {
     set.reset(ws, rid);
     if (base.len == 0 or ws.len == 0 or rid.len == 0) return;
     const k = key orelse return;
@@ -118,6 +125,10 @@ fn decode_entry(t: anytype, w: *ws_mod.Watch) void {
     var e = Entry.of(t.get_int("at") orelse return, t.get_string("v") orelse return);
     if (t.get_int("hash")) |h| e.hash = @bitCast(h);
     e.number = t.get_bool("n") orelse false;
+    if (t.get_int("st")) |st| {
+        const last = @backingInt(ws_mod.State.no_response);
+        if (st > 0 and st <= last) e = Entry.none(e.at_ms, @fromBackingInt(@intCast(st)));
+    }
     if (w.count == ws_mod.MAX_ENTRIES) return; // a well-formed file never gets here
     w.record(e);
 }
@@ -141,6 +152,7 @@ pub fn encode(w: *Writer, set: *const Set) !void {
         try w.int("at", e.at_ms);
         try w.int("hash", @bitCast(e.hash));
         if (e.number) try w.boolean("n", true);
+        if (e.state != .value) try w.int("st", @backingInt(e.state));
         try w.string("v", e.value());
     };
 }
@@ -177,7 +189,8 @@ fn save_impl(sys: Sys, base: []const u8, key: Key, set: *const Set) !void {
     var buf: std.ArrayList(u8) = .empty;
     var w = Writer{ .buf = &buf, .gpa = a };
     try encode(&w, set);
-    const framed = try sealed.seal(a, sys.io, key, FRAME, set.ws.slice(), set.rid.slice(), buf.items);
+    const ws = set.ws.slice();
+    const framed = try sealed.seal(a, sys.io, key, FRAME, ws, set.rid.slice(), buf.items);
     var db: [std.fs.max_path_bytes]u8 = undefined;
     _ = try cwd.createDirPathStatus(sys.io, try ws_dir(&db, base, set.ws.slice()), owner_dir);
     var tb: [std.fs.max_path_bytes]u8 = undefined;

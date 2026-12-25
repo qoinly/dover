@@ -1081,6 +1081,7 @@ fn worker(slot: *SendSlot) void {
         break :blk error_record(a, err, slot.built.url);
     };
     if (slot.result) |rec| {
+        if (rec.status_code == 0) watch_extract.no_response(&slot.watch_job);
         if (rec.status_code != 0) watch_extract.run(&slot.watch_job, gpa, rec.body_text);
     }
     slot.arena = arena;

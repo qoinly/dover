@@ -34,7 +34,23 @@ pub const Job = struct {
     }
 };
 
-// Worker side: read every captured path from `body`.
+// Every watched path of a send with no response to read (it failed before one came).
+pub fn no_response(job: *Job) void {
+    mark_all(job, .no_response);
+}
+
+fn mark_all(job: *Job, state: watch_set.State) void {
+    std.debug.assert(state != .value);
+    for (0..job.count) |i| {
+        job.entries[i] = Entry.none(0, state);
+        job.units[i] = .{};
+        job.found[i] = true;
+    }
+}
+
+// Worker side: read every captured path from `body`. Whatever the body holds (not JSON, empty,
+// cut short, a path gone, a type changed) each path gets an entry: its value, or what stood
+// in its place. Nothing here trusts the body's shape.
 pub fn run(job: *Job, gpa: std.mem.Allocator, body: []const u8) void {
     if (job.count == 0) return;
     var arena = std.heap.ArenaAllocator.init(gpa);
@@ -43,29 +59,36 @@ pub fn run(job: *Job, gpa: std.mem.Allocator, body: []const u8) void {
     // Numbers stay text, so 12.50 keeps its trailing zero and a long one its digits.
     const root = std.json.parseFromSliceLeaky(std.json.Value, a, body, .{
         .parse_numbers = false,
-    }) catch return;
+        .duplicate_field_behavior = .use_last,
+    }) catch return mark_all(job, .missing);
     for (job.paths[0..job.count], 0..) |*p, i| {
-        const v = scalar(root, p.slice()) orelse continue;
+        job.units[i] = .{};
+        job.found[i] = true;
+        const v = scalar(root, p.slice());
+        if (v.state != .value) {
+            job.entries[i] = Entry.none(0, v.state);
+            continue;
+        }
         job.entries[i] = Entry.of(0, v.text);
         job.entries[i].number = v.number;
-        job.units[i] = .{};
         if (unit_of(root, p.slice())) |u| job.units[i].set(u);
-        job.found[i] = true;
     }
 }
 
-const Scalar = struct { text: []const u8, number: bool };
+const Scalar = struct { text: []const u8 = "", number: bool = false, state: watch_set.State };
 
 // The text of the scalar at `path`: a string's contents, a number as written, true, false or
-// null. Objects, arrays and a missing path have none.
-fn scalar(root: std.json.Value, path: []const u8) ?Scalar {
-    const v = if (path.len == 0) root else assert_eval.navigate(root, path) orelse return null;
+// null; or, with none there, why.
+fn scalar(root: std.json.Value, path: []const u8) Scalar {
+    const missing: Scalar = .{ .state = .missing };
+    const v = if (path.len == 0) root else assert_eval.navigate(root, path) orelse return missing;
     return switch (v) {
-        .string => |s| .{ .text = s, .number = false },
-        .number_string => |s| .{ .text = s, .number = true },
-        .bool => |b| .{ .text = if (b) "true" else "false", .number = false },
-        .null => .{ .text = "null", .number = false },
-        .integer, .float, .array, .object => null, // not with parse_numbers off
+        .string => |s| .{ .text = s, .state = .value },
+        .number_string => |s| .{ .text = s, .number = true, .state = .value },
+        .bool => |b| .{ .text = if (b) "true" else "false", .state = .value },
+        .null => .{ .text = "null", .state = .value },
+        .array, .object => .{ .state = .not_value },
+        .integer, .float => missing, // not with parse_numbers off
     };
 }
 
@@ -107,7 +130,7 @@ test "the worker reads each watched path, numbers as written, with a sibling cur
     try testing.expectEqualStrings("IDR", amount.unit);
     try testing.expect(!amount.entry.number);
     try testing.expectEqualStrings("007", job.get("data.code").?.entry.value());
-    try testing.expect(job.get("data.gone") == null);
+    try testing.expect(job.get("data.gone").?.entry.state == .missing);
     const n = job.get("data.n").?;
     try testing.expectEqualStrings("1.50", n.entry.value());
     try testing.expect(n.entry.number);
@@ -121,5 +144,67 @@ test "a body that isn't JSON finds nothing" {
     var job: Job = .{};
     job.capture(s);
     run(&job, testing.allocator, "<html>");
-    try testing.expect(job.get("a") == null);
+    try testing.expect(job.get("a").?.entry.state == .missing);
+}
+
+fn one(path: []const u8, body: []const u8) Entry {
+    var job: Job = .{ .count = 1 };
+    job.paths[0].set(path);
+    run(&job, testing.allocator, body);
+    return job.get(path).?.entry;
+}
+
+test "every shape a response can take at a watched path gives an entry, never a crash" {
+    const State = watch_set.State;
+    try testing.expectEqual(State.missing, one("a", "").state); // empty
+    try testing.expectEqual(State.missing, one("a", "not json").state);
+    try testing.expectEqual(State.missing, one("a", "{\"a\": \"12.5").state); // cut short
+    try testing.expectEqual(State.missing, one("a.b", "{\"a\": 1}").state); // through a number
+    try testing.expectEqual(State.missing, one("a[3]", "{\"a\": [1]}").state);
+    try testing.expectEqual(State.not_value, one("a", "{\"a\": {\"b\": 1}}").state);
+    try testing.expectEqual(State.not_value, one("a", "{\"a\": [1, 2]}").state);
+    const nul = one("a", "{\"a\": null}");
+    try testing.expectEqualStrings("null", nul.value());
+    try testing.expect(!nul.number);
+    const huge = one("a", "{\"a\": 1e99999}");
+    try testing.expect(huge.number); // kept as written; the math gives up on it, not the read
+    try testing.expectEqualStrings("1e99999", huge.value());
+    const dup = one("a", "{\"a\": 1, \"a\": 2}");
+    try testing.expectEqualStrings("2", dup.value()); // the last one, as JSON.parse does
+    try testing.expectEqual(State.missing, one("a", "[1, 2]").state);
+    var job: Job = .{ .count = 1 };
+    job.paths[0].set("a");
+    no_response(&job);
+    try testing.expectEqual(State.no_response, job.get("a").?.entry.state);
+}
+
+test "random bytes and random JSON shapes never break the read" {
+    var prng = std.Random.DefaultPrng.init(0x5741_5443);
+    const r = prng.random();
+    var buf: [256]u8 = undefined;
+    const pieces = [_][]const u8{
+        "{",  "}",    "[",    "]",     ",",       ":",    "\"a\"",   "\"b\"", "1",      "-0.5e3",
+        "\"", "null", "true", "\"x\"", "{\"a\":", "[[[[", "\\u0000", "1e400", "\u{ff}",
+    };
+    for (0..2000) |round| {
+        var n: usize = 0;
+        if (round % 2 == 0) {
+            n = r.uintLessThan(usize, buf.len);
+            r.bytes(buf[0..n]);
+        } else {
+            while (n < buf.len - 16) {
+                const p = pieces[r.uintLessThan(usize, pieces.len)];
+                if (n + p.len > buf.len) break;
+                @memcpy(buf[n..][0..p.len], p);
+                n += p.len;
+                if (r.uintLessThan(u8, 8) == 0) break;
+            }
+        }
+        var job: Job = .{ .count = 3 };
+        job.paths[0].set("a");
+        job.paths[1].set("a.b[0]");
+        job.paths[2].set("");
+        run(&job, testing.allocator, buf[0..n]);
+        for (0..3) |i| try testing.expect(job.found[i]);
+    }
 }

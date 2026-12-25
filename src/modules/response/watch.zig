@@ -304,7 +304,22 @@ test "a landed send records what its worker found, at the send's time" {
     try testing.expectEqualStrings("9.90", s.watches[0].entries[0].value());
     try testing.expectEqual(@as(i64, 77), s.watches[0].entries[0].at_ms);
     try testing.expectEqualStrings("EUR", s.watches[0].unit.slice());
-    try testing.expectEqual(@as(u16, 0), s.watches[1].count);
+    try testing.expectEqual(watch_set.State.missing, s.watches[1].entries[0].state);
+}
+
+test "a hidden line stays hidden when a watched value moves; only Show brings it back" {
+    const s = try testing.allocator.create(Set);
+    defer testing.allocator.destroy(s);
+    s.reset("ws", "r1");
+    _ = s.add("n");
+    const one = found_job(s, "{\"n\": 1}");
+    const two = found_job(s, "{\"n\": 2}");
+    try testing.expect(land(s, true, &one, 1));
+    s.hidden = true;
+    try testing.expect(land(s, true, &one, 2));
+    try testing.expect(s.hidden);
+    try testing.expect(land(s, true, &two, 3));
+    try testing.expect(s.hidden);
 }
 
 test "with watching off, for the request or in Settings, a send records nothing" {
@@ -320,7 +335,7 @@ test "with watching off, for the request or in Settings, a send records nothing"
     try testing.expect(!land(s, false, &job, 1));
     try testing.expectEqual(@as(u16, 0), s.watches[0].count);
     const none: Job = .{};
-    try testing.expect(!land(s, true, &none, 1)); // a failed send: the worker found nothing
+    try testing.expect(!land(s, true, &none, 1)); // a send that captured nothing
     try testing.expect(land(s, true, &job, 1));
     try testing.expectEqual(@as(u16, 1), s.watches[0].count);
 }

@@ -19,6 +19,24 @@ comptime {
     std.debug.assert(MAX_ENTRIES <= std.math.maxInt(u16));
 }
 
+// What a send had at a watched path when it had no value to show: the response did not have
+// it (not JSON, empty, cut short, the path gone), had an object or array there, or never came.
+pub const State = enum(u8) {
+    value,
+    missing,
+    not_value,
+    no_response,
+
+    pub fn words(s: State) []const u8 {
+        return switch (s) {
+            .value => "",
+            .missing => "Not in this response",
+            .not_value => "Not a value",
+            .no_response => "No response",
+        };
+    }
+};
+
 // One send's value. Text past VALUE_MAX is cut for showing; the hash is of all of it, so
 // "same" is told from the whole value.
 pub const Entry = struct {
@@ -27,16 +45,29 @@ pub const Entry = struct {
     len: u8 = 0,
     // Sent as a JSON number (not a string): shown grouped, as a number is.
     number: bool = false,
+    state: State = .value,
     bytes: [VALUE_MAX]u8 = undefined,
 
     pub fn value(e: *const Entry) []const u8 {
         return e.bytes[0..e.len];
     }
 
+    // A send with no value at the path; two alike are the same.
+    pub fn none(at_ms: i64, state: State) Entry {
+        std.debug.assert(state != .value);
+        const hash = @as(u64, 0x5741_5443_4800) + @backingInt(state);
+        return .{ .at_ms = at_ms, .hash = hash, .state = state };
+    }
+
     pub fn of(at_ms: i64, raw: []const u8) Entry {
         var e: Entry = .{ .at_ms = at_ms, .hash = std.hash.Wyhash.hash(0, raw) };
         const cut = utf8_cut(raw, VALUE_MAX);
-        for (cut, 0..) |ch, i| e.bytes[i] = if (ch < 0x20) ' ' else ch;
+        // Shown and written as text: control bytes become spaces, and text that isn't UTF-8
+        // (a JSON parser never hands any over, but a file could) keeps its ASCII only.
+        const valid = std.unicode.utf8ValidateSlice(cut);
+        for (cut, 0..) |ch, i| {
+            e.bytes[i] = if (ch < 0x20) ' ' else if (!valid and ch >= 0x80) '?' else ch;
+        }
         e.len = @intCast(cut.len);
         std.debug.assert(e.len <= VALUE_MAX);
         return e;
@@ -179,6 +210,7 @@ pub const Step = struct {
     same: bool,
     number: ?Decimal,
     change: ?Decimal, // both sends numeric
+    was_number: bool = false, // the send before had a number
     gap_ms: ?i64,
     per_minute: ?Decimal,
 };
@@ -202,6 +234,7 @@ pub fn step(w: *const Watch, i: usize) Step {
     const before = &w.entries[i - 1];
     s.same = before.hash == e.hash;
     s.gap_ms = e.at_ms - before.at_ms;
+    s.was_number = before.state == .value and decimal.parse(before.value()) != null;
     const was = decimal.parse(before.value()) orelse return s;
     const now = number orelse return s;
     s.change = decimal.sub(now, was);
