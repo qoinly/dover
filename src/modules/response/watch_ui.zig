@@ -7,8 +7,11 @@ const color_maps = @import("../../core/theme/color_maps.zig");
 const decimal = @import("decimal.zig");
 const watch_set = @import("watch_set.zig");
 const watch_text = @import("watch_text.zig");
+const watch_history = @import("watch_history.zig");
 const Watch = watch_set.Watch;
 const Decimal = decimal.Decimal;
+const Tip = zigui.kit.chart.Tip;
+const TipRow = zigui.kit.chart.TipRow;
 
 // The pieces the desktop popover and the phone sheet both draw a watched value with: its
 // change as a tinted badge, and its last sends as a line.
@@ -79,15 +82,18 @@ pub fn sparkline(
     width: ?f32,
     height: f32,
     filled: bool,
+    day: i64,
 ) ?*Node {
     const ch = zigui.kit.chart;
     const hist = w.history();
     const from = hist.len -| ch.MAX_POINTS;
     var vals: std.ArrayList(f64) = .empty;
-    for (hist[from..]) |*e| {
+    var tips: std.ArrayList(ch.Tip) = .empty;
+    for (hist[from..], from..) |*e, i| {
         if (e.state != .value) continue;
         const d = decimal.parse(e.value()) orelse continue;
         vals.append(a, as_f64(d)) catch return null;
+        tips.append(a, tip_of(a, t, w, i, day)) catch return null;
     }
     if (vals.items.len < 2) return null;
     var lo = vals.items[0];
@@ -106,7 +112,7 @@ pub fn sparkline(
     // Neutral: the badge beside it says which way the last send went, and a red line next to a
     // green badge would say two things at once.
     const series = a.dupe(ch.Series, &.{.{
-        .name = "Above the lowest",
+        .name = watch_text.short_path(w.path.slice()),
         .color = color_maps.warn(t),
         .values = pts,
     }}) catch return null;
@@ -123,7 +129,32 @@ pub fn sparkline(
         .edge = true,
         .fill = filled,
         .gradient = filled,
+        .tips = tips.items, // the plotted offsets are never shown
     }, height)});
+}
+
+// A point's tooltip: when it was sent over its value and the change it made, as the
+// history table words and colors them.
+fn tip_of(a: std.mem.Allocator, t: *const Theme, w: *const Watch, i: usize, day: i64) Tip {
+    std.debug.assert(i < w.count);
+    const r = watch_history.row_of(a, t, w, i, day);
+    const has_unit = w.unit.n > 0 and watch_set.step(w, i).number != null;
+    const value = if (has_unit)
+        std.fmt.allocPrint(a, "{s} {s}", .{ r.value, w.unit.slice() }) catch r.value
+    else
+        r.value;
+    const name = watch_text.short_path(w.path.slice());
+    const rows = a.dupe(TipRow, &.{
+        .{ .color = r.color, .name = name, .value = value, .swatch = false },
+        .{
+            .color = r.color,
+            .name = "Change",
+            .value = r.change,
+            .swatch = false,
+            .value_color = r.color,
+        },
+    }) catch &.{};
+    return .{ .title = r.sent, .rows = rows };
 }
 
 // For drawing only: the numbers on screen are the exact ones.
@@ -267,4 +298,25 @@ test "the three figures are equal columns, and a long one never reaches the next
     // The widest value at its fitted size stays inside its column.
     const size = fit_size(13, xs[1][1], 14);
     try testing.expect(13 * size * MONO_ADVANCE <= xs[1][1]);
+}
+
+test "a chart point's tooltip: its send time, its real value, and its change in color" {
+    const w = try testing.allocator.create(Watch);
+    defer testing.allocator.destroy(w);
+    w.* = .{};
+    w.path.set("data.accountInfos[0].amount.value");
+    w.unit.set("IDR");
+    w.record(watch_set.Entry.of(0, "139972592301.50"));
+    w.record(watch_set.Entry.of(60_000, "139972592401.50"));
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const t = zigui.Theme.default_dark();
+    const tip = tip_of(arena.allocator(), &t, w, 1, 0);
+    try testing.expectEqual(@as(usize, 8), tip.title.len); // 07:01:00, in local time
+    try testing.expectEqual(@as(usize, 2), tip.rows.len);
+    try testing.expectEqualStrings("amount.value", tip.rows[0].name);
+    try testing.expectEqualStrings("139,972,592,401.50 IDR", tip.rows[0].value);
+    try testing.expect(!tip.rows[0].swatch);
+    try testing.expectEqualStrings("+100.00", tip.rows[1].value);
+    try testing.expectEqual(t.success, tip.rows[1].value_color.?);
 }

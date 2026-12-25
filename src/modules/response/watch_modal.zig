@@ -183,7 +183,7 @@ pub fn panel(
     var rows: std.ArrayList(*Node) = .empty;
     for (s.active(), 0..) |*wt, i| {
         if (i > 0) rows.append(a, zigui.col(.{ .height = 1, .bg = t.border }, &.{})) catch {};
-        rows.append(a, list_row(a, t, wt, i, i == chosen_i)) catch {};
+        rows.append(a, list_row(a, t, wt, i, i == chosen_i, day)) catch {};
     }
     const left = zigui.col(.{ .width = LIST_W, .shrink = 0 }, &.{
         zigui.scroll(&list_scroll, .{ .grow = 1, .bar = .auto }, zigui.col(.{}, rows.items)),
@@ -238,14 +238,21 @@ fn header(t: *const Theme, s: *const Set) *Node {
     });
 }
 
-fn list_row(a: std.mem.Allocator, t: *const Theme, w: *const Watch, i: usize, on: bool) *Node {
+fn list_row(
+    a: std.mem.Allocator,
+    t: *const Theme,
+    w: *const Watch,
+    i: usize,
+    on: bool,
+    day: i64,
+) *Node {
     std.debug.assert(i < watch_set.MAX_WATCHES);
     const st: ?watch_set.Step = if (watch_set.summary(w)) |su| su.last else null;
     const none = zigui.text("No value yet", .{ .size = 12, .muted = true });
     const value = if (st) |x| watch_ui.value_text(a, x.entry, 14) else none;
     var right: std.ArrayList(*Node) = .empty;
     right.append(a, watch_ui.badge(a, t, st, 11)) catch {};
-    if (watch_ui.sparkline(a, t, w, SPARK_W, 18, false)) |sp| right.append(a, sp) catch {};
+    if (watch_ui.sparkline(a, t, w, SPARK_W, 18, false, day)) |sp| right.append(a, sp) catch {};
     return zigui.row(.{
         .cross = .center,
         .gap = .{ .px = 8 },
@@ -294,7 +301,7 @@ fn detail(
         const lines = watch_text.detail_lines(a, w);
         for (lines) |l| kids.append(a, zigui.text(l, .{ .size = 12, .muted = true })) catch {};
     }
-    if (watch_ui.sparkline(a, t, w, null, 150, true)) |c| kids.append(a, c) catch {};
+    if (watch_ui.sparkline(a, t, w, null, 150, true, day)) |c| kids.append(a, c) catch {};
     const fig = watch_ui.figures_of(a, w);
     // The figures share the table's inner edges: the same padding left and right.
     const pad = watch_history.TABLE_PAD;

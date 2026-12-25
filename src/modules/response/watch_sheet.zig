@@ -110,7 +110,7 @@ pub fn view(f: *Frame, app: *App) ?*Node {
     const body = if (detail_index(app)) |i|
         detail_view(f, app, &s.watches[i], width)
     else
-        list_view(f.arena, f.theme, s, app);
+        list_view(f.arena, f.theme, s, app, watch_history.today(app));
     const room = list.sheet_room(f) - 64;
     const content = zigui.scroll(&scroll, .{}, body);
     content.style.max_height = .{ .px = @max(200, room) };
@@ -170,10 +170,16 @@ fn top_bar(f: *Frame, app: *App, s: *const Set) *Node {
 }
 
 // The list: one native row per value, and the footer.
-pub fn list_view(a: std.mem.Allocator, t: *const Theme, s: *const Set, app: ?*App) *Node {
+pub fn list_view(
+    a: std.mem.Allocator,
+    t: *const Theme,
+    s: *const Set,
+    app: ?*App,
+    day: i64,
+) *Node {
     std.debug.assert(s.count > 0);
     var rows: std.ArrayList(*Node) = .empty;
-    for (s.active(), 0..) |*w, i| rows.append(a, value_row(a, t, w, i, app)) catch {};
+    for (s.active(), 0..) |*w, i| rows.append(a, value_row(a, t, w, i, app, day)) catch {};
     const foot = if (s.persist) FOOTER else watch.UNSAVED;
     return zigui.col(.{ .gap = .{ .px = 8 }, .name = "watch-sheet-list" }, &.{
         list.list_section(.{ .first = true }, rows.items),
@@ -184,14 +190,21 @@ pub fn list_view(a: std.mem.Allocator, t: *const Theme, s: *const Set, app: ?*Ap
     });
 }
 
-fn value_row(a: std.mem.Allocator, t: *const Theme, w: *const Watch, i: usize, app: ?*App) *Node {
+fn value_row(
+    a: std.mem.Allocator,
+    t: *const Theme,
+    w: *const Watch,
+    i: usize,
+    app: ?*App,
+    day: i64,
+) *Node {
     std.debug.assert(i < watch_set.MAX_WATCHES);
     const st: ?watch_set.Step = if (watch_set.summary(w)) |su| su.last else null;
     const none = zigui.text("No value yet", .{ .size = 15, .muted = true });
     const value = if (st) |x| watch_ui.value_text(a, x.entry, 19) else none;
     var right: std.ArrayList(*Node) = .empty;
     right.append(a, watch_ui.badge(a, t, st, 12)) catch {};
-    if (watch_ui.sparkline(a, t, w, 64, 18, false)) |sp| right.append(a, sp) catch {};
+    if (watch_ui.sparkline(a, t, w, 64, 18, false, day)) |sp| right.append(a, sp) catch {};
     return zigui.row(.{
         .cross = .center,
         .gap = .{ .px = 10 },
@@ -218,7 +231,7 @@ fn detail_view(f: *Frame, app: *App, w: *const Watch, width: f32) *Node {
     const t = f.theme;
     var kids: std.ArrayList(*Node) = .empty;
     if (head(a, t, w, width, watch_ui.frame_measure(f))) |h| kids.append(a, h) catch {};
-    if (watch_ui.sparkline(a, t, w, null, 120, true)) |c| {
+    if (watch_ui.sparkline(a, t, w, null, 120, true, watch_history.today(app))) |c| {
         kids.append(a, pad(zigui.col(.{
             .bg = list.raised_surface(),
             .radius = 12,
@@ -433,7 +446,7 @@ test "the sheet's list has a row per value, each inside the sheet's width" {
     var l = zigui.testing.Layout.init(testing.allocator, 393, 800);
     defer l.deinit();
     l.begin(null);
-    try l.layout(list_view(l.fc.arena, l.fc.theme, s, null));
+    try l.layout(list_view(l.fc.arena, l.fc.theme, s, null, 0));
     var rows: usize = 0;
     for (l.rects.items) |r| {
         if (std.mem.eql(u8, r.name, "watch-sheet-row")) {

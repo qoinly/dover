@@ -59,7 +59,7 @@ pub fn view(f: *Frame, app: *App) ?*Node {
     const top = r[1] + r[3] + 6;
     const left = std.math.clamp(r[0] + r[2] - WIDTH, 8, @max(8, f.size.width - WIDTH - 8));
     const room = @max(160, f.size.height - top - 16);
-    const c = card(f.arena, f.theme, s, room);
+    const c = card(f.arena, f.theme, s, room, watch_history.today(app));
     // A click on the backdrop closes it, as a menu's does.
     return zigui.col(.{ .grow = 1, .on_click = zigui.on(App, App.close_menu) }, &.{
         zigui.col(.{ .height = top, .shrink = 0 }, &.{}),
@@ -69,12 +69,12 @@ pub fn view(f: *Frame, app: *App) ?*Node {
 
 // The popover's card, `room` tall at most. Builders take the arena and theme so a layout test
 // can draw them.
-pub fn card(a: std.mem.Allocator, t: *const Theme, s: *const Set, room: f32) *Node {
+pub fn card(a: std.mem.Allocator, t: *const Theme, s: *const Set, room: f32, day: i64) *Node {
     std.debug.assert(s.count > 0);
     var rows: std.ArrayList(*Node) = .empty;
     for (s.active(), 0..) |*w, i| {
         if (i > 0) rows.append(a, zigui.col(.{ .height = 1, .bg = t.border }, &.{})) catch {};
-        rows.append(a, value_row(a, t, w, i)) catch {};
+        rows.append(a, value_row(a, t, w, i, day)) catch {};
     }
     const list = zigui.scroll(&scroll, .{ .bar = .auto }, zigui.col(.{}, rows.items));
     list.style.max_height = .{ .px = list_height(s.count, room - 60) };
@@ -144,7 +144,7 @@ fn header(a: std.mem.Allocator, t: *const Theme, s: *const Set) *Node {
     });
 }
 
-fn value_row(a: std.mem.Allocator, t: *const Theme, w: *const Watch, i: usize) *Node {
+fn value_row(a: std.mem.Allocator, t: *const Theme, w: *const Watch, i: usize, day: i64) *Node {
     std.debug.assert(i < watch_set.MAX_WATCHES);
     const su = watch_set.summary(w);
     const st: ?watch_set.Step = if (su) |x| x.last else null;
@@ -162,7 +162,7 @@ fn value_row(a: std.mem.Allocator, t: *const Theme, w: *const Watch, i: usize) *
     const path = if (w.path.n == 0) "body" else w.path.slice();
     var right: std.ArrayList(*Node) = .empty;
     right.append(a, watch_ui.badge(a, t, st, 12)) catch {};
-    if (watch_ui.sparkline(a, t, w, SPARK_W, 24, false)) |sp| right.append(a, sp) catch {};
+    if (watch_ui.sparkline(a, t, w, SPARK_W, 24, false, day)) |sp| right.append(a, sp) catch {};
     const head = zigui.row(.{ .cross = .center, .gap = .{ .px = 10 } }, &.{
         zigui.col(.{ .grow = 1, .min_width = 0, .gap = .{ .px = 3 } }, &.{
             zigui.text(path, .{
@@ -235,7 +235,7 @@ test "the popover has a row and a line for each of five balances, inside its wid
     var l = zigui.testing.Layout.init(testing.allocator, 1200, 900);
     defer l.deinit();
     l.begin(null);
-    try l.layout(card(l.fc.arena, l.fc.theme, s, 800));
+    try l.layout(card(l.fc.arena, l.fc.theme, s, 800, 0));
     const c = try l.get("watch-pop");
     var rows: usize = 0;
     var sparks: usize = 0;
