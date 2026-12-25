@@ -241,7 +241,29 @@ fn request_row(f: *Frame, app: *App, e: *const State.Entry, match: ?search.Match
         .hover_bg = if (sel) null else zigui.mix(t.popover, t.accent, 0.5),
         .on_click = on_open,
         .click_ctx = o,
+        .semantics = &.{ .label = row_label(f.arena, e), .flags = .{ .selected = sel } },
     }, request_cells(f.arena, t, e, match, q.len, fg, show_ws, pinned, pc));
+}
+
+// What a screen reader says for a request row: the badge, name, where it sits, and the URL.
+fn row_label(a: std.mem.Allocator, e: *const State.Entry) []const u8 {
+    const badge = if (e.protocol == .http) e.method.label() else e.protocol.short_label();
+    var out: std.ArrayList(u8) = .empty;
+    out.print(a, "{s} {s}", .{ badge, e.name }) catch return e.name;
+    if (e.collection.len > 0) {
+        out.print(a, ", {s}", .{e.collection}) catch {};
+        if (e.deep) out.appendSlice(a, " \u{203a} \u{2026}") catch {};
+        if (e.folder.len > 0) out.print(a, " \u{203a} {s}", .{e.folder}) catch {};
+    }
+    if (e.url.len > 0) out.print(a, ", {s}", .{e.url}) catch {};
+    return out.items;
+}
+
+test "a request row reads its badge, name, place and URL" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const e: State.Entry = .{ .rid = "r", .ws = "w", .ws_name = "", .method = .POST, .name = "Inquiry - W", .url = "https://example.com/inquiry/3", .collection = "Bank Gateway", .folder = "Inquiry" };
+    try std.testing.expectEqualStrings("POST Inquiry - W, Bank Gateway \u{203a} Inquiry, https://example.com/inquiry/3", row_label(arena.allocator(), &e));
 }
 
 // The URL column's width: a long URL truncates in it. A fixed width that never shrinks, not a
@@ -282,6 +304,7 @@ fn request_cells(a: std.mem.Allocator, t: *const zigui.Theme, e: *const State.En
         .hover_bg = zigui.mix(t.popover, t.accent, 0.7),
         .on_click = on_pin,
         .click_ctx = pc,
+        .semantics = &.{ .label = if (pinned) "Unpin" else "Pin" },
         .name = "palette-pin",
     }, &.{zigui.icon(.pin, .{ .size = 13, .color = if (pinned) t.primary else t.muted_foreground })});
 
@@ -293,7 +316,7 @@ fn request_cells(a: std.mem.Allocator, t: *const zigui.Theme, e: *const State.En
 }
 
 // The request's collection and folder, muted under its name. When the line runs short the
-// collection gives way first, then the folder; folders between the two show as one "...".
+// collection gives way first, then the folder; folders between the two show as one ellipsis.
 fn path_line(a: std.mem.Allocator, t: *const zigui.Theme, e: *const State.Entry, match: ?search.Match, qlen: usize) *Node {
     std.debug.assert(e.collection.len > 0);
     const col_pos: ?usize = if (match) |m| (if (m.where == .collection) m.pos else null) else null;
@@ -303,7 +326,7 @@ fn path_line(a: std.mem.Allocator, t: *const zigui.Theme, e: *const State.Entry,
     if (e.folder.len > 0) {
         kids.append(a, path_chevron(t)) catch {};
         if (e.deep) {
-            kids.append(a, zigui.row(.{ .shrink = 0 }, &.{zigui.text("...", .{ .size = 11, .muted = true })})) catch {};
+            kids.append(a, zigui.row(.{ .shrink = 0 }, &.{zigui.text("\u{2026}", .{ .size = 11, .muted = true })})) catch {};
             kids.append(a, path_chevron(t)) catch {};
         }
         kids.append(a, zigui.row(.{ .min_width = 0, .shrink = 0.25 }, &.{hl(t, e.folder, fld_pos, qlen, 11, null, true, false)})) catch {};
