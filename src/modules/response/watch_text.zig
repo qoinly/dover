@@ -47,7 +47,8 @@ pub fn signed(a: std.mem.Allocator, d: Decimal) []const u8 {
     return decimal.format(buf, d, true);
 }
 
-pub const Tone = enum { muted, down, up, warn };
+// `moved`: a count of values that changed, in the up color with no arrow.
+pub const Tone = enum { muted, down, up, warn, moved };
 
 // How the newest send moved: down, up, or a word for the rest.
 pub const Mark = struct { text: []const u8, tone: Tone };
@@ -86,6 +87,65 @@ fn gap_long(a: std.mem.Allocator, ms: i64) []const u8 {
     return std.fmt.allocPrint(a, "{d}d {d}h", .{ s / 86400, s % 86400 / 3600 }) catch "";
 }
 
+// A change in a few characters for a crowded chip: "+220k", "-1.2M", "+38".
+pub fn compact_signed(a: std.mem.Allocator, d: Decimal) []const u8 {
+    std.debug.assert(d.scale <= decimal.MAX_SCALE);
+    const ten = std.math.powi(i128, 10, d.scale) catch return signed(a, d);
+    const whole: u128 = @abs(@divTrunc(d.units, ten));
+    const sign: []const u8 = if (d.units < 0) "-" else if (d.units > 0) "+" else "";
+    const Unit = struct { size: u128, letter: []const u8 };
+    const units = [_]Unit{
+        .{ .size = 1_000_000_000_000, .letter = "T" },
+        .{ .size = 1_000_000_000, .letter = "B" },
+        .{ .size = 1_000_000, .letter = "M" },
+        .{ .size = 1_000, .letter = "k" },
+    };
+    for (units) |u| {
+        if (whole < u.size) continue;
+        const lead = whole / u.size;
+        const tenth = whole % u.size * 10 / u.size;
+        if (lead < 10 and tenth > 0) {
+            const parts = .{ sign, lead, tenth, u.letter };
+            return std.fmt.allocPrint(a, "{s}{d}.{d}{s}", parts) catch "";
+        }
+        return std.fmt.allocPrint(a, "{s}{d}{s}", .{ sign, lead, u.letter }) catch "";
+    }
+    if (whole == 0 and d.units != 0) return signed(a, d); // a change in cents shows its cents
+    return std.fmt.allocPrint(a, "{s}{d}", .{ sign, whole }) catch "";
+}
+
+// What one chip says for a set: the first value's name and change, how many watch, and how
+// many of them moved on the last send.
+pub const ChipInfo = struct {
+    count: u8,
+    changed: u8,
+    first: []const u8,
+    first_step: ?watch_set.Step,
+};
+
+pub fn chip_info(s: *const watch_set.Set) ChipInfo {
+    std.debug.assert(s.count > 0);
+    var changed: u8 = 0;
+    for (s.active()) |*w| {
+        const su = watch_set.summary(w) orelse continue;
+        if (moved(su.last)) changed += 1;
+    }
+    const w0 = &s.watches[0];
+    return .{
+        .count = s.count,
+        .changed = changed,
+        .first = short_path(w0.path.slice()),
+        .first_step = if (watch_set.summary(w0)) |su| su.last else null,
+    };
+}
+
+pub fn moved(st: Step) bool {
+    if (st.first) return false;
+    if (st.entry.state != .value) return false;
+    if (st.change) |c| return c.sign() != 0;
+    return !st.same;
+}
+
 fn capital(a: std.mem.Allocator, s: []const u8) []const u8 {
     if (s.len == 0 or !std.ascii.isLower(s[0])) return s;
     const out = a.dupe(u8, s) catch return s;
@@ -105,8 +165,8 @@ pub fn detail_lines(a: std.mem.Allocator, w: *const watch_set.Watch) []const []c
         return out.items;
     }
     const gap = gap_words(a, st.gap_ms orelse 0);
-    const moved = if (st.change) |c| c.sign() != 0 else false;
-    if (moved) {
+    const went = if (st.change) |c| c.sign() != 0 else false;
+    if (went) {
         const pm = if (st.per_minute) |p| signed(a, p) else "";
         const first = if (pm.len > 0)
             std.fmt.allocPrint(a, "{s} after the last send, {s} / min", .{ gap, pm })
@@ -196,6 +256,17 @@ test "the card's words: after the last send, per minute, and since the first" {
     try testing.expectEqualStrings("Same as the last send, 1m 1s earlier", words);
     try testing.expectEqualStrings("45s", gap_text(a, 45_400));
     try testing.expectEqualStrings("Under 1s", gap_text(a, 10));
+}
+
+test "a crowded chip's change: thousands, millions, and cents kept when small" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqualStrings("+220k", compact_signed(a, decimal.parse("220000.00").?));
+    try testing.expectEqualStrings("-1.2M", compact_signed(a, decimal.parse("-1250000").?));
+    try testing.expectEqualStrings("+38", compact_signed(a, decimal.parse("38.40").?));
+    try testing.expectEqualStrings("-0.05", compact_signed(a, decimal.parse("-0.05").?));
+    try testing.expectEqualStrings("+4B", compact_signed(a, decimal.parse("4031257599").?));
 }
 
 test "a value that stops being a number says so, with no math" {

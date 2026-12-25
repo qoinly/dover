@@ -13,6 +13,9 @@ const body_type = @import("body_type.zig");
 const overlay = @import("../../core/shell/overlay.zig");
 const cookies = @import("../../net/http/cookies.zig");
 const watch = @import("watch.zig");
+const watch_text = @import("watch_text.zig");
+const watch_ui = @import("watch_ui.zig");
+const watch_pop = @import("watch_pop.zig");
 
 const ResponseSection = rs.ResponseSection;
 const ResponseView = rs.ResponseView;
@@ -32,7 +35,11 @@ pub const Tab = struct {
     red: bool = false,
 };
 
-pub const WatchBar = struct { count: u8, hidden: bool, off: bool };
+// The Watch chip: the first value's name and change, and how many more watch ("+2").
+pub const WatchBar = struct { name: []const u8, mark: watch_text.Mark, count: u8 };
+
+// The chip's three widths: all of it; without the name; the eye and the count.
+pub const ChipForm = enum { full, short, count, none };
 
 // What the bar shows, as plain data, so a layout test can draw it.
 pub const Input = struct {
@@ -53,7 +60,7 @@ pub const Plan = struct {
     meta_text: bool = true,
     type_select: bool = true,
     view_toggle: bool = true,
-    watch: bool = true,
+    chip: ChipForm = .full,
     tab: [N_TABS]bool = @splat(true),
     more_tabs: bool = false,
 };
@@ -86,15 +93,14 @@ fn tab_width(m: Measure, tab: Tab) f32 {
     return w;
 }
 
-fn watch_width(m: Measure, w: WatchBar) f32 {
-    var buf: [32]u8 = undefined;
-    const label = if (w.hidden and !w.off) show_label(&buf, w.count) else "Watch";
-    const lead = if (w.hidden and !w.off) m.of(label, 13) + 14 + 6 + 20 else m.of(label, 12);
-    return lead + 6 + SWITCH_W;
-}
-
-fn show_label(buf: []u8, n: u8) []const u8 {
-    return std.fmt.bufPrint(buf, "Show Watched ({d})", .{n}) catch "Show Watched";
+fn chip_width(m: Measure, w: WatchBar, form: ChipForm) f32 {
+    if (form == .none) return 0;
+    var width: f32 = 2 * 10 + 14 + 6 + 2; // the padding, the eye and the border
+    if (form == .count) return width + m.of("8", 12);
+    if (form == .full) width += m.of(w.name, 12) + 6;
+    if (w.mark.text.len > 0) width += m.of(w.mark.text, 12) * 1.1 + 14 + 6;
+    if (w.count > 1) width += m.of("+8", 12) + 6;
+    return width;
 }
 
 // Which items fit in `avail`, shedding in the fixed order until the rest do.
@@ -104,10 +110,10 @@ pub fn plan(m: Measure, in: Input, avail: f32) Plan {
     var tabs: f32 = 0;
     for (in.tabs) |t| tabs += tab_width(m, t) + TAB_GAP;
     const view_w = m.of("Preview", 12) + m.of("Raw", 12) + 4 * 8 + 6;
-    const watch_w: f32 = if (in.watch) |w| watch_width(m, w) + RIGHT_GAP else 0;
+    const chip_full: f32 = if (in.watch) |w| chip_width(m, w, .full) + RIGHT_GAP else 0;
     const meta_text = m.of(in.duration, 12) + m.of(in.size, 12) + 2 * 5;
     var right = m.of(in.status, 12) + 2 * (ICON_W + RIGHT_GAP) + ACTIONS_W + RIGHT_GAP;
-    right += meta_text + view_w + RIGHT_GAP + TYPE_W + RIGHT_GAP + watch_w;
+    right += meta_text + view_w + RIGHT_GAP + TYPE_W + RIGHT_GAP + chip_full;
     const room = avail - 2 * PAD - 2 * GAP;
     if (tabs + right > room) {
         p.meta_text = false;
@@ -121,11 +127,14 @@ pub fn plan(m: Measure, in: Input, avail: f32) Plan {
         p.view_toggle = false;
         right -= view_w + RIGHT_GAP;
     }
-    if (in.watch == null) p.watch = false;
-    if (tabs + right > room and in.watch != null) {
-        p.watch = false;
-        right -= watch_w;
-    }
+    if (in.watch) |w| {
+        // The chip says less as room runs out; it is never shed.
+        for ([_]ChipForm{ .short, .count }) |form| {
+            if (tabs + right <= room) break;
+            right -= chip_width(m, w, p.chip) - chip_width(m, w, form);
+            p.chip = form;
+        }
+    } else p.chip = .none;
     if (tabs + right > room) fit_tabs(m, in, room - right, &p);
     return p;
 }
@@ -173,11 +182,7 @@ fn input(f: *Frame, app: *App, resp: *const model.ResponseRecord) Input {
     const cur = app.response_body_type orelse body_type.current(resp);
     const preview_ok = body_type.has_preview(cur);
     const status = std.fmt.allocPrint(a, "{d} {s}", .{ resp.status_code, resp.status_text });
-    const ws = watch.active(app);
-    const shown_watch: ?WatchBar = if (ws) |s| if (s.count > 0)
-        .{ .count = s.count, .hidden = s.hidden, .off = s.off }
-    else
-        null else null;
+    const shown_watch = watch_bar(a, app);
     return .{
         .tabs = .{
             .{ .label = "Body" },
@@ -206,6 +211,18 @@ fn input(f: *Frame, app: *App, resp: *const model.ResponseRecord) Input {
         .size = format.size(a, resp.size_bytes),
         .watch = shown_watch,
     };
+}
+
+// The chip's words, or null with nothing to show: nothing watched, watching off, or hidden.
+fn watch_bar(a: std.mem.Allocator, app: *App) ?WatchBar {
+    const s = watch.active(app) orelse return null;
+    if (s.count == 0 or s.off or s.hidden) return null;
+    const info = watch_text.chip_info(s);
+    var m = watch_text.mark_of(a, info.first_step);
+    if (m.text.len == 0) if (info.first_step) |st| {
+        m = .{ .text = st.entry.state.words(), .tone = .muted };
+    };
+    return .{ .name = info.first, .mark = m, .count = info.count };
 }
 
 fn num(a: std.mem.Allocator, n: usize) []const u8 {
@@ -331,7 +348,9 @@ fn right_cluster(a: std.mem.Allocator, t: *const Theme, in: Input, p: Plan, app:
     var kids: std.ArrayList(*Node) = .empty;
     if (p.view_toggle) kids.append(a, view_toggle(a, t, in, app)) catch {};
     if (p.type_select) kids.append(a, type_select(t, in, app)) catch {};
-    if (p.watch) if (in.watch) |w| kids.append(a, watch_controls(a, t, w)) catch {};
+    if (in.watch) |w| if (p.chip != .none) {
+        kids.append(a, watch_chip(a, t, w, p.chip, app)) catch {};
+    };
     kids.append(a, zigui.text(in.status, .{
         .size = 12,
         .weight = .semi_bold,
@@ -369,19 +388,49 @@ fn type_select(t: *const Theme, in: Input, app: ?*App) *Node {
     });
 }
 
-// "Watch" and its switch, or "Show Watched (N)" and the switch while the line is hidden.
-fn watch_controls(a: std.mem.Allocator, t: *const Theme, w: WatchBar) *Node {
-    const lead = if (w.hidden and !w.off) zigui.button(
-        std.fmt.allocPrint(a, "Show Watched ({d})", .{w.count}) catch "Show Watched",
-        .{ .variant = .ghost, .size = .sm, .icon = .eye, .on_click = zigui.on(App, watch.show) },
-    ) else zigui.text("Watch", .{ .size = 12, .color = t.muted_foreground });
-    return zigui.row(.{ .cross = .center, .gap = .{ .px = 6 }, .shrink = 0 }, &.{
-        lead,
-        zigui.toggle(!w.off, "", .{
-            .a11y_label = "Watch values for this request",
-            .on_change = zigui.on(App, watch.toggle_request),
-        }),
-    });
+// The Watch chip: "amount.value +220,000.00 +2", shorter as the bar narrows. A click opens the
+// popover of watched values under it.
+fn watch_chip(
+    a: std.mem.Allocator,
+    t: *const Theme,
+    w: WatchBar,
+    form: ChipForm,
+    app: ?*App,
+) *Node {
+    std.debug.assert(form != .none);
+    const accent = color_maps.warn(t);
+    var kids: std.ArrayList(*Node) = .empty;
+    kids.append(a, zigui.icon(.eye, .{ .size = 14, .color = accent })) catch {};
+    if (form == .count) {
+        const n = std.fmt.allocPrint(a, "{d}", .{w.count}) catch "";
+        kids.append(a, zigui.text(n, .{ .size = 12, .color = t.foreground })) catch {};
+    } else {
+        if (form == .full) kids.append(a, zigui.text(w.name, .{
+            .size = 12,
+            .color = t.foreground,
+        })) catch {};
+        if (w.mark.text.len > 0) kids.append(a, watch_ui.mark(a, t, w.mark, 12)) catch {};
+        if (w.count > 1) {
+            const more = std.fmt.allocPrint(a, "+{d}", .{w.count - 1}) catch "";
+            const n = zigui.text(more, .{ .size = 12, .color = t.muted_foreground });
+            kids.append(a, n) catch {};
+        }
+    }
+    return zigui.row(.{
+        .height = 26,
+        .cross = .center,
+        .gap = .{ .px = 6 },
+        .pad = .{ .px = 10 },
+        .radius = 13,
+        .bg = zigui.mix(t.background, accent, 0.08),
+        .hover_bg = zigui.mix(t.background, accent, 0.16),
+        .border = zigui.mix(t.background, accent, 0.5),
+        .border_width = 1,
+        .shrink = 0,
+        .rect_out = if (app != null) &watch_pop.chip_rect else null,
+        .on_click = if (app != null) zigui.on(App, overlay.open_watch_pop) else null,
+        .name = "watch-chip",
+    }, kids.items);
 }
 
 // A latency/size readout that anchors a hover HUD. Wide: leading icon + value. Narrow: just
@@ -449,7 +498,13 @@ fn approx(_: ?*const anyopaque, s: []const u8, size: f32) f32 {
     return @as(f32, @floatFromInt(s.len)) * size * 0.56;
 }
 
-fn sample_input(watch_bar: ?WatchBar) Input {
+const sample_chip: WatchBar = .{
+    .name = "amount.value",
+    .mark = .{ .text = "+220,000.00", .tone = .up },
+    .count = 3,
+};
+
+fn sample_input(chip: ?WatchBar) Input {
     return .{
         .tabs = .{
             .{ .label = "Body" },
@@ -467,39 +522,37 @@ fn sample_input(watch_bar: ?WatchBar) Input {
         .status_color = .{ .r = 0, .g = 1, .b = 0, .a = 1 },
         .duration = "120 ms",
         .size = "281 B",
-        .watch = watch_bar,
+        .watch = chip,
     };
 }
 
 test "the bar sheds in its fixed order and never sheds a tab or the actions" {
     const m: Measure = .{ .ctx = null, .width = approx };
-    const in = sample_input(.{ .count = 5, .hidden = true, .off = false });
+    const in = sample_input(sample_chip);
     const wide = plan(m, in, 2000);
     try testing.expect(wide.meta_text);
-    try testing.expect(wide.watch);
+    try testing.expectEqual(ChipForm.full, wide.chip);
     var last: u8 = 4;
     var avail: f32 = 2000;
     while (avail > 300) : (avail -= 10) {
         const p = plan(m, in, avail);
         // Each item goes only after the one before it in the order.
+        const full: u8 = @intFromBool(p.chip == .full);
         const kept: u8 = @as(u8, @intFromBool(p.meta_text)) + @intFromBool(p.type_select) +
-            @intFromBool(p.view_toggle) + @intFromBool(p.watch);
+            @intFromBool(p.view_toggle) + full;
         try testing.expect(kept <= last);
         last = kept;
         if (!p.type_select) try testing.expect(!p.meta_text);
         if (!p.view_toggle) try testing.expect(!p.type_select);
-        if (!p.watch) try testing.expect(!p.view_toggle);
+        if (p.chip != .full) try testing.expect(!p.view_toggle);
+        try testing.expect(p.chip != .none); // shortened, never shed
         try testing.expect(p.tab[in.active]);
     }
 }
 
 test "at 900 and 1100 every tab and the actions sit inside the bar" {
     for ([_]f32{ 900, 1100 }) |window| {
-        for ([_]?WatchBar{ null, .{ .count = 5, .hidden = false, .off = false }, .{
-            .count = 5,
-            .hidden = true,
-            .off = false,
-        } }) |wb| {
+        for ([_]?WatchBar{ null, sample_chip }) |wb| {
             const pane = window - 260;
             var l = zigui.testing.Layout.init(testing.allocator, pane, 60);
             defer l.deinit();

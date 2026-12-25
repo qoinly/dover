@@ -20,7 +20,7 @@ pub const OpenMenu = union(enum) {
     resp_actions, // the response ... actions menu
     resp_pick: usize, // touch: what to do with the response value at this byte offset
     resp_header: usize, // touch: what to do with the response header at this index
-    watch_card: usize, // a watched value's card menu (Value History, Clear History, Stop)
+    watch_pop, // the bar's Watch chip: its popover of watched values (desktop)
     resp_sections, // the response tabs a narrow bar put under "More"
     last_response, // iOS: the held last-response button's menu (open, its checks, copy)
     code_lang, // the code-snippet modal's language picker

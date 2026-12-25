@@ -22,7 +22,10 @@ const console_view = @import("console_view.zig");
 const tests_view = @import("tests_view.zig");
 const touch_list = @import("touch_list.zig");
 const sse_view = @import("sse_view.zig");
-const watch_view = @import("watch_view.zig");
+const watch = @import("watch.zig");
+const watch_text = @import("watch_text.zig");
+const watch_ui = @import("watch_ui.zig");
+const watch_sheet = @import("watch_sheet.zig");
 
 // The lower response pane: a titleless placeholder until a request has run (the resize
 // handle above is the only divider), then the meta bar over the active section.
@@ -115,7 +118,7 @@ fn gql_error_banner(f: *Frame, resp: *const model.ResponseRecord) ?*Node {
 
 fn content(f: *Frame, app: *App, resp: *const model.ResponseRecord) *Node {
     return switch (app.response_section) {
-        .body => watched_body(f, app, resp),
+        .body => body_content(f, app, resp),
         .headers => headers_view.view(f, app, resp),
         .cookies => cookies_view.view(f, app, resp),
         .console => console_view.view(f, app, resp),
@@ -175,6 +178,13 @@ fn mobile_stats(f: *Frame, app: *App, resp: *const model.ResponseRecord) *Node {
     if (resp.tests.len > 0) kids.append(f.arena, tests_chip(f, app, resp, fill)) catch {};
     kids.append(f.arena, chip(f, .clock, format.duration(f.arena, resp.duration_ms), t.foreground, plain, false)) catch {};
     kids.append(f.arena, chip(f, .download, format.size(f.arena, resp.size_bytes), t.foreground, plain, false)) catch {};
+    const dur = format.duration(f.arena, resp.duration_ms);
+    const size = format.size(f.arena, resp.size_bytes);
+    var used = text_chip_w(f, status, false) + text_chip_w(f, dur, true);
+    used += text_chip_w(f, size, true);
+    if (resp.tests.len > 0) used += text_chip_w(f, "8 failed", true);
+    used += 8 * @as(f32, @floatFromInt(kids.items.len)); // the gaps
+    if (watch_chip(f, app, used, fill)) |w| kids.append(f.arena, w) catch {};
     // Wraps: a long status ("204 No Content") beside a failed-checks chip leaves no room on a
     // narrow phone, and a chip cut at the edge would hide the size. Fixed chrome over a growing
     // section: shrink 0, or a tall list's pressure squeezes it.
@@ -185,6 +195,100 @@ fn mobile_stats(f: *Frame, app: *App, resp: *const model.ResponseRecord) *Node {
         .wrap = true,
         .shrink = 0,
     }, kids.toOwnedSlice(f.arena) catch &.{});
+}
+
+// The watched values, after the status chips: the first value's name and its change, or how
+// many watch and how many moved. Short of room it says less ("+220k"), and only then wraps to
+// a line of its own; the other chips are never cut. A tap opens the sheet.
+fn watch_chip(f: *Frame, app: *App, used: f32, fill: zigui.Rgba) ?*Node {
+    const s = watch.active(app) orelse return null;
+    if (s.count == 0 or s.off or s.hidden) return null;
+    const info = watch_text.chip_info(s);
+    const a = f.arena;
+    const full = chip_words(a, info, false);
+    const short = chip_words(a, info, true);
+    // The room the row has left on its first line, after the chips before this one.
+    const room = f.size.width - 32 - used;
+    const full_w = watch_chip_width(f, full);
+    // Only a number that moved has a short form worth showing: "+220k" says something alone.
+    const has_short = short.name.len == 0 and short.mark.tone != .muted and info.count == 1;
+    const short_fits = has_short and watch_chip_width(f, short) <= room;
+    const words = if (full_w <= room) full else if (short_fits) short else full;
+    return watch_chip_node(f, app, words, fill);
+}
+
+const ChipWords = struct { name: []const u8, mark: watch_text.Mark };
+
+fn chip_words(a: std.mem.Allocator, info: watch_text.ChipInfo, short: bool) ChipWords {
+    if (info.count > 1) {
+        const name = if (short)
+            std.fmt.allocPrint(a, "{d} watched", .{info.count}) catch ""
+        else
+            std.fmt.allocPrint(a, "{d} watched \u{00b7}", .{info.count}) catch "";
+        if (short) return .{ .name = name, .mark = .{ .text = "", .tone = .muted } };
+        const none: watch_text.Mark = .{ .text = "none changed", .tone = .muted };
+        if (info.changed == 0) return .{ .name = name, .mark = none };
+        const moved = std.fmt.allocPrint(a, "{d} changed", .{info.changed}) catch "";
+        return .{ .name = name, .mark = .{ .text = moved, .tone = .moved } };
+    }
+    var m = watch_text.mark_of(a, info.first_step);
+    if (short) if (info.first_step) |st| if (st.change) |c| if (c.sign() != 0) {
+        m.text = watch_text.compact_signed(a, c);
+    };
+    if (m.text.len == 0) if (info.first_step) |st| {
+        m.text = st.entry.state.words(); // a send with no value says so, muted
+    };
+    return .{ .name = if (short) "" else info.first, .mark = m };
+}
+
+fn watch_chip_width(f: *Frame, w: ChipWords) f32 {
+    var width: f32 = 24 + CHIP_ICON + 6; // the padding and the eye
+    if (w.name.len > 0) width += f.text_width(w.name, .{ .size = 14, .weight = .semi_bold }) + 6;
+    if (w.mark.text.len > 0) width += f.text_width(w.mark.text, .{ .size = 14 }) + 16;
+    return width;
+}
+
+// A status chip's width: its padding, its text, and its icon if it has one.
+fn text_chip_w(f: *Frame, text: []const u8, icon: bool) f32 {
+    const w = 24 + f.text_width(text, .{ .size = 14, .weight = .semi_bold });
+    return if (icon) w + CHIP_ICON + 6 else w;
+}
+
+fn open_watch_sheet(app: *App) void {
+    watch_sheet.open(app);
+}
+
+fn watch_chip_node(f: *Frame, app: *App, w: ChipWords, fill: zigui.Rgba) *Node {
+    const t = f.theme;
+    const accent = color_maps.warn(t);
+    var kids: std.ArrayList(*Node) = .empty;
+    kids.append(f.arena, zigui.icon(.eye, .{ .size = CHIP_ICON, .color = accent })) catch {};
+    if (w.name.len > 0) kids.append(f.arena, zigui.text(w.name, .{
+        .size = 14,
+        .weight = .semi_bold,
+        .color = t.foreground,
+    })) catch {};
+    if (w.mark.text.len > 0) kids.append(f.arena, watch_ui.mark(f.arena, t, w.mark, 14)) catch {};
+    const words = .{ w.name, w.mark.text };
+    const spoken = std.fmt.allocPrint(f.arena, "Watched values, {s} {s}", words) catch "";
+    return zigui.row(.{
+        .height = CHIP_H,
+        .cross = .center,
+        .gap = .{ .px = 6 },
+        .pad = .{ .px = 12 },
+        .radius = CHIP_RADIUS,
+        .bg = zigui.mix(fill, accent, 0.08),
+        .border = zigui.mix(fill, accent, 0.45),
+        .border_width = 1,
+        .shrink = 0,
+        .on_click = zigui.on(App, open_watch_sheet),
+        .click_ctx = app,
+        .semantics = if (zigui.semantics.building())
+            &.{ .label = spoken, .role = .button }
+        else
+            null,
+        .name = "watch-chip",
+    }, kids.items);
 }
 
 // The checks' outcome beside the status, in green or red, opening the Tests section.
@@ -359,13 +463,6 @@ fn section_tabs(t: *const zigui.Theme, cells: []const *Node) *Node {
         zigui.row(.{ .semantics = &.{ .role = .tab_bar, .merge = false } }, cells),
         zigui.col(.{ .height = 1, .bg = t.border }, &.{}),
     });
-}
-
-// The Body section: the watched values, when there are any to show, over the body.
-fn watched_body(f: *Frame, app: *App, resp: *const model.ResponseRecord) *Node {
-    const body = body_content(f, app, resp);
-    const line = watch_view.view(f, app) orelse return body;
-    return zigui.col(.{ .grow = 1 }, &.{ line, zigui.col(.{ .grow = 1 }, &.{body}) });
 }
 
 // Whether the Body section shows the body as text (what find searches): every body but a

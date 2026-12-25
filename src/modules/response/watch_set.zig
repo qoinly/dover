@@ -217,6 +217,20 @@ pub const Step = struct {
 
 pub const MIN_RATE_GAP_MS = 1000;
 
+// The send before `i` to compare it with: for a value, the last one that had a value (or the
+// one just before, when none did); for a send without one, the one just before.
+fn last_value_before(w: *const Watch, i: usize, state: State) usize {
+    std.debug.assert(i > 0);
+    std.debug.assert(i < w.count);
+    if (state != .value) return i - 1;
+    var j = i;
+    while (j > 0) {
+        j -= 1;
+        if (w.entries[j].state == .value) return j;
+    }
+    return i - 1;
+}
+
 pub fn step(w: *const Watch, i: usize) Step {
     std.debug.assert(i < w.count);
     const e = &w.entries[i];
@@ -231,16 +245,19 @@ pub fn step(w: *const Watch, i: usize) Step {
         .per_minute = null,
     };
     if (i == 0) return s;
-    const before = &w.entries[i - 1];
+    s.gap_ms = e.at_ms - w.entries[i - 1].at_ms;
+    // A value is read against the last send that had one: after sends without it, the change
+    // is still a change from the value seen before them.
+    const before = &w.entries[last_value_before(w, i, e.state)];
     s.same = before.hash == e.hash;
-    s.gap_ms = e.at_ms - before.at_ms;
     s.was_number = before.state == .value and decimal.parse(before.value()) != null;
     const was = decimal.parse(before.value()) orelse return s;
     const now = number orelse return s;
     s.change = decimal.sub(now, was);
     // Two sends under a second apart say nothing per minute but noise.
-    if (s.gap_ms.? < MIN_RATE_GAP_MS) return s;
-    if (s.change) |c| s.per_minute = decimal.per_minute(c, s.gap_ms.?);
+    const span = e.at_ms - before.at_ms;
+    if (span < MIN_RATE_GAP_MS) return s;
+    if (s.change) |c| s.per_minute = decimal.per_minute(c, span);
     return s;
 }
 
@@ -358,6 +375,21 @@ test "each send reads against the one before: change, gap and per minute" {
     try testing.expectEqualStrings("-250,000.00", pm);
     try testing.expectEqualStrings("-1,400,000.00", decimal.format(&buf, sum.since_first.?, true));
     try testing.expect(!sum.never_changed);
+}
+
+test "after sends without the value, the change is from the last value seen" {
+    const w = try testing.allocator.create(Watch);
+    defer testing.allocator.destroy(w);
+    w.* = .{};
+    w.record(Entry.of(0, "10.00"));
+    w.record(Entry.none(60_000, .missing));
+    w.record(Entry.of(120_000, "12.50"));
+    var buf: [96]u8 = undefined;
+    const st = step(w, 2);
+    try testing.expectEqualStrings("+2.50", decimal.format(&buf, st.change.?, true));
+    try testing.expectEqual(@as(?i64, 60_000), st.gap_ms); // after the last send
+    try testing.expectEqualStrings("+1.25", decimal.format(&buf, st.per_minute.?, true));
+    try testing.expect(step(w, 1).change == null);
 }
 
 test "sends under a second apart have a change but no rate" {

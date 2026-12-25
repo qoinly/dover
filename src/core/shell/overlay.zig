@@ -24,7 +24,9 @@ const assert_eval = @import("../../net/assert_eval.zig");
 const body_type = @import("../../modules/response/body_type.zig");
 const body_view = @import("../../modules/response/body_view.zig");
 const watch = @import("../../modules/response/watch.zig");
-const watch_view = @import("../../modules/response/watch_view.zig");
+const watch_pop = @import("../../modules/response/watch_pop.zig");
+const watch_modal = @import("../../modules/response/watch_modal.zig");
+const watch_sheet = @import("../../modules/response/watch_sheet.zig");
 const watch_history = @import("../../modules/response/watch_history.zig");
 const meta_bar = @import("../../modules/response/meta_bar.zig");
 const ResponseSection = @import("../../modules/response/response_section.zig").ResponseSection;
@@ -91,6 +93,12 @@ fn chain(f: *Frame, app: *App) ?*Node {
     if (is_touch) env_screen.land(app); // before any dialog of the chain can return first
     if (is_touch) scope_screen.land(app);
     if (!is_touch) command_palette.warm(f, app);
+    // A phone's watch sheet stays up under the confirm its rows ask (Clear History, Stop).
+    if (is_touch and watch_sheet.is_open() and app.confirm.open) {
+        if (watch_sheet.view(f, app)) |sheet| if (confirm_dialog.view(f, app)) |c| {
+            return zigui.layers(&.{ sheet, c });
+        };
+    }
     if (confirm_dialog.view(f, app)) |n| return n;
     if (file_prompt.view(f, app)) |n| return n;
     if (alert_dialog.view(f, app)) |n| return n;
@@ -103,6 +111,8 @@ fn chain(f: *Frame, app: *App) ?*Node {
     if (save_example_dialog.view(f, app)) |n| return n;
     if (share_image.view(f, app)) |n| return n;
     if (watch_history.view(f, app)) |n| return n;
+    if (watch_modal.view(f, app)) |n| return n;
+    if (is_touch) if (watch_sheet.view(f, app)) |n| return n;
     if (import_values.view(f, app)) |n| return n; // above the import dialog that led to it
     if (import_dialog.view(f, app)) |n| return n;
     if (export_dialog.view(f, app)) |n| return n;
@@ -188,14 +198,8 @@ fn menu_view(f: *Frame, app: *App) ?*Node {
         // The response tabs that didn't fit the bar, under its "More" tab.
         .resp_sections => menu(f, app, &meta_bar.more_rect, resp_section_items(f, app)),
         // A watched value's card: its ... button.
-        .watch_card => |i| if (i >= watch_view.card_rects.len)
-            null
-        else if (is_cupertino)
-            pull_down(f, app, watch_view.card_rects[i], watch_card_items())
-        else if (is_touch)
-            action_sheet(f, app, "Watched Value", null, watch_card_items())
-        else
-            menu(f, app, &watch_view.card_rects[i], watch_card_items()),
+        // The bar's Watch chip: the popover of watched values (the desktop's).
+        .watch_pop => watch_pop.view(f, app),
         // Touch: the Code page's language row, as the method pill's picker.
         .code_lang => if (is_cupertino)
             pull_down(f, app, app.code_snippet.lang_rect, code_lang_items(f, app))
@@ -273,16 +277,6 @@ fn path_hint(a: std.mem.Allocator, path: []const u8) []const u8 {
     return std.fmt.allocPrint(a, "{s}\u{2026}", .{cut}) catch "";
 }
 
-fn watch_card_items() []const MenuEntry {
-    const items = comptime [_]MenuEntry{
-        .{ .id = "watch-history", .label = "Value History", .icon = .clock },
-        .{ .id = "watch-clear", .label = "Clear History", .icon = .trash },
-        .{ .kind = .separator },
-        .{ .id = "watch-stop", .label = "Stop Watching", .icon = .eye_slash, .destructive = true },
-    };
-    return &items;
-}
-
 // The response ... menu: save as example / copy / share as image /
 // (divider) / clear. Save is disabled unless there's a live response on a saved request.
 fn resp_actions_items(f: *Frame, app: *App) []const MenuEntry {
@@ -296,7 +290,7 @@ fn resp_actions_items(f: *Frame, app: *App) []const MenuEntry {
     items.append(f.arena, .{ .kind = .separator }) catch {};
     if (!is_touch) shed_view_items(f, app, &items);
     if (!is_touch) shed_type_items(f, app, &items);
-    if (is_touch or !meta_bar.shown.watch) watch_actions(f, app, &items);
+    watch_actions(f, app, &items);
     items.append(f.arena, .{ .kind = .item, .id = "resp-clear", .label = "Clear response", .icon = .trash }) catch {};
     return items.toOwnedSlice(f.arena) catch &.{};
 }
@@ -365,21 +359,18 @@ fn shed_type_items(f: *Frame, app: *App, items: *std.ArrayList(MenuEntry)) void 
 fn watch_actions(f: *Frame, app: *App, items: *std.ArrayList(MenuEntry)) void {
     const s = watch.active(app) orelse return;
     if (s.count == 0) return;
-    if (!s.off) {
-        const show = std.fmt.allocPrint(f.arena, "Show Watched ({d})", .{s.count}) catch "";
-        items.append(f.arena, if (s.hidden) .{
-            .id = "resp-watch-show",
-            .label = show,
-            .icon = .eye,
-        } else .{
-            .id = "resp-watch-hide",
-            .label = "Hide Watched Values",
-            .icon = .eye_slash,
-        }) catch {};
-    }
+    if (!s.off) items.append(f.arena, if (s.hidden) .{
+        .id = "resp-watch-show",
+        .label = "Show Watched Values",
+        .icon = .eye,
+    } else .{
+        .id = "resp-watch-hide",
+        .label = "Hide Watched Values",
+        .icon = .eye_slash,
+    }) catch {};
     items.append(f.arena, .{
         .id = "resp-watch-toggle",
-        .label = if (s.off) "Watch Values" else "Stop Watching Values",
+        .label = if (s.off) "Turn Watching On" else "Turn Watching Off",
         .icon = if (s.off) .eye else .eye_slash,
     }) catch {};
     items.append(f.arena, .{ .kind = .separator }) catch {};
@@ -543,14 +534,6 @@ fn on_select(app: *App, id: []const u8) void {
         for (all) |sec| if (std.mem.eql(u8, id, @tagName(sec))) {
             app.response_section = sec;
         };
-        return;
-    }
-
-    if (which == .watch_card) {
-        const i = which.watch_card;
-        if (std.mem.eql(u8, id, "watch-history")) return watch_history.open(app, i);
-        if (std.mem.eql(u8, id, "watch-clear")) return watch.ask_clear(app, i);
-        if (std.mem.eql(u8, id, "watch-stop")) return watch.stop(app, i);
         return;
     }
 
@@ -768,8 +751,9 @@ pub fn open_resp_sections(app: *App) void {
     open(app, .resp_sections);
 }
 
-pub fn open_watch_card(app: *App, index: usize) void {
-    open(app, .{ .watch_card = index });
+pub fn open_watch_pop(app: *App) void {
+    watch_pop.reset();
+    open(app, .watch_pop);
 }
 
 pub fn open_resp_actions(app: *App) void {

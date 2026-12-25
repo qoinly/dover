@@ -48,6 +48,8 @@ const window_keys = @import("core/shell/window_keys.zig");
 const env_manager_dialog = @import("modules/environments/manager.zig");
 const kept_responses = @import("modules/response/kept.zig");
 const watch_history = @import("modules/response/watch_history.zig");
+const watch_sheet = @import("modules/response/watch_sheet.zig");
+const watch_modal = @import("modules/response/watch_modal.zig");
 const dvex_dialog_widget = @import("modules/environments/dvex_dialog.zig");
 const vars_panel_widget = @import("modules/variables/panel.zig");
 const variant_dialog_widget = @import("modules/variables/variant_dialog.zig");
@@ -1635,7 +1637,7 @@ pub const App = struct {
     // Any dropdown, context menu, or modal is up (something is drawn over the body).
     pub fn overlay_active(app: *const App) bool {
         return app.menu_open() or app.palette.open or app.save_dialog.open or app.save_example_dialog.open or app.share_image.open or
-            watch_history.is_open() or
+            watch_history.is_open() or watch_sheet.is_open() or watch_modal.is_open() or
             app.import_dialog.open or app.import_values.open or app.settings.open or app.cookies_manager.open or
             app.history_view.open or app.env_manager.open or app.confirm.open or app.crud.rename_open or
             app.tab_close.open or app.variant_picker.open or app.client_certs.open or app.alert.open or

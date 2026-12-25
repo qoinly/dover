@@ -16,7 +16,9 @@ pub const Job = watch_extract.Job;
 
 // Watch Value: a value picked in a JSON response is read again from every later response of
 // the same request, so a balance or a counter shows how it moved since the send before.
-// Only on this device, sealed; the views are watch_view.zig and watch_history.zig.
+// Only on this device, sealed. The views: the bar's chip and its popover and panel on the
+// desktop (watch_pop.zig, watch_modal.zig), the status chip and its sheet on a phone
+// (watch_sheet.zig).
 
 // The set on show (the active tab's request), loaded from disk when the request changes, and
 // the one a file is read into when the key arrives after watching began in memory.
@@ -147,9 +149,9 @@ pub fn toggle_value(app: *App, picked: Picked) void {
     s.off = false;
     s.hidden = false;
     if (s.find(path)) |i| {
-        if (!was_off) s.remove(i);
+        if (!was_off) return ask_stop(app, i); // the history goes with it: asked first
         save(app, s);
-        return app.toast(if (was_off) "Watching value" else "Stopped watching", .default);
+        return app.toast("Watching value", .default);
     }
     if (s.add(path) == .full) {
         s.off = was_off;
@@ -265,6 +267,28 @@ fn clear_confirmed(app: *App) void {
     s.watches[i].trimmed = false;
     save_active(app);
     app.toast("History cleared", .default);
+}
+
+// Stop Watching asks first too: the value's history goes with it.
+var stopping: watch_set.Text(watch_set.PATH_MAX) = .{};
+
+pub fn ask_stop(app: *App, i: usize) void {
+    const s = active(app) orelse return;
+    if (i >= s.count) return;
+    stopping = s.watches[i].path;
+    confirm_dialog.ask(
+        app,
+        "Stop watching this value?",
+        "Its history goes with it. You can watch it again from the response.",
+        zigui.on(App, stop_confirmed),
+    );
+    app.confirm.confirm_label = "Stop Watching";
+}
+
+fn stop_confirmed(app: *App) void {
+    const s = active(app) orelse return;
+    const i = s.find(stopping.slice()) orelse return;
+    stop(app, i);
 }
 
 pub fn stop(app: *App, i: usize) void {

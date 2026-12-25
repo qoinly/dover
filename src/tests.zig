@@ -85,7 +85,10 @@ test {
     _ = @import("modules/response/meta_bar.zig");
     _ = @import("modules/response/watch_history.zig");
     _ = @import("store/sealed.zig");
-    _ = @import("modules/response/watch_view.zig");
+    _ = @import("modules/response/watch_pop.zig");
+    _ = @import("modules/response/watch_modal.zig");
+    _ = @import("modules/response/watch_sheet.zig");
+    _ = @import("modules/response/watch_ui.zig");
     _ = @import("history.zig");
     _ = @import("history_stats.zig");
     _ = @import("modules/history/filter.zig");
