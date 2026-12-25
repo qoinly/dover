@@ -119,6 +119,7 @@ pub fn compact_signed(a: std.mem.Allocator, d: Decimal) []const u8 {
 pub const ChipInfo = struct {
     count: u8,
     changed: u8,
+    present: u8, // how many had a value in the last send
     first: []const u8,
     first_step: ?watch_set.Step,
 };
@@ -126,14 +127,17 @@ pub const ChipInfo = struct {
 pub fn chip_info(s: *const watch_set.Set) ChipInfo {
     std.debug.assert(s.count > 0);
     var changed: u8 = 0;
+    var present: u8 = 0;
     for (s.active()) |*w| {
         const su = watch_set.summary(w) orelse continue;
         if (moved(su.last)) changed += 1;
+        if (su.last.entry.state == .value) present += 1;
     }
     const w0 = &s.watches[0];
     return .{
         .count = s.count,
         .changed = changed,
+        .present = present,
         .first = short_path(w0.path.slice()),
         .first_step = if (watch_set.summary(w0)) |su| su.last else null,
     };
@@ -186,6 +190,24 @@ pub fn detail_lines(a: std.mem.Allocator, w: *const watch_set.Watch) []const []c
         out.append(a, over_history(a, d, w)) catch {};
     };
     return out.items;
+}
+
+// The one line under a value's big figure on a phone: how long after the last send it came, or
+// whether it stayed the same. The rate is left out: the figures beside it show it.
+pub fn caption(a: std.mem.Allocator, w: *const watch_set.Watch) []const u8 {
+    const su = watch_set.summary(w) orelse return "";
+    const st = su.last;
+    if (st.first) return "First send";
+    const gap = gap_words(a, st.gap_ms orelse 0);
+    const went = if (st.change) |c| c.sign() != 0 else false;
+    if (went) return capital(a, std.fmt.allocPrint(a, "{s} after the last send", .{gap}) catch "");
+    const words = if (su.never_changed)
+        std.fmt.allocPrint(a, "Unchanged across {d} sends", .{su.sends})
+    else if (st.same)
+        std.fmt.allocPrint(a, "Same as the last send, {s} earlier", .{gap})
+    else
+        std.fmt.allocPrint(a, "Changed since the last send, {s} earlier", .{gap});
+    return words catch "";
 }
 
 fn over_history(a: std.mem.Allocator, d: Decimal, w: *const watch_set.Watch) []const u8 {

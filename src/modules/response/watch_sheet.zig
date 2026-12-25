@@ -216,19 +216,8 @@ fn value_row(a: std.mem.Allocator, t: *const Theme, w: *const Watch, i: usize, a
 fn detail_view(f: *Frame, app: *App, w: *const Watch, width: f32) *Node {
     const a = f.arena;
     const t = f.theme;
-    const su = watch_set.summary(w);
     var kids: std.ArrayList(*Node) = .empty;
-    if (su) |x| {
-        const shown_v = watch_text.shown_value(a, x.last.entry);
-        const size = watch_ui.fit_size(shown_v.len, width - 40, 30);
-        kids.append(a, pad(zigui.col(.{ .gap = .{ .px = 6 } }, &.{
-            watch_ui.value_text(a, x.last.entry, size),
-            zigui.row(.{ .cross = .center, .gap = .{ .px = 8 } }, &.{
-                watch_ui.badge(a, t, x.last, 13),
-                zigui.text(first_line(a, w), .{ .size = 13, .color = t.muted_foreground }),
-            }),
-        }))) catch {};
-    }
+    if (head(a, t, w, width, watch_ui.frame_measure(f))) |h| kids.append(a, h) catch {};
     if (watch_ui.sparkline(a, t, w, null, 120, true)) |c| {
         kids.append(a, pad(zigui.col(.{
             .bg = list.raised_surface(),
@@ -251,15 +240,40 @@ fn detail_view(f: *Frame, app: *App, w: *const Watch, width: f32) *Node {
 // The sheet's side margins only: the column's gap is the space between blocks.
 fn pad(n: *Node) *Node {
     return zigui.row(.{}, &.{
-        zigui.col(.{ .width = 16, .shrink = 0 }, &.{}),
+        zigui.col(.{ .width = SIDE, .shrink = 0 }, &.{}),
         zigui.col(.{ .grow = 1, .min_width = 0 }, &.{n}),
-        zigui.col(.{ .width = 16, .shrink = 0 }, &.{}),
+        zigui.col(.{ .width = SIDE, .shrink = 0 }, &.{}),
     });
 }
 
-fn first_line(a: std.mem.Allocator, w: *const Watch) []const u8 {
-    const lines = watch_text.detail_lines(a, w);
-    return if (lines.len > 0) lines[0] else "";
+const SIDE: f32 = 16; // the detail's margin on each side
+
+// The value big, measured and sized to fit between the margins (never cut), and under it the
+// change and one line of when, cut short before it wraps.
+pub fn head(
+    a: std.mem.Allocator,
+    t: *const Theme,
+    w: *const Watch,
+    width: f32,
+    m: watch_ui.Measure,
+) ?*Node {
+    const su = watch_set.summary(w) orelse return null;
+    const room = @max(40, width - 2 * SIDE);
+    const shown_v = watch_text.shown_value(a, su.last.entry);
+    const size = watch_ui.fit_measured(m, shown_v, room, 30);
+    return pad(zigui.col(.{ .gap = .{ .px = 6 }, .name = "watch-sheet-head" }, &.{
+        zigui.row(.{ .name = "watch-sheet-value" }, &.{
+            watch_ui.value_text(a, su.last.entry, size),
+        }),
+        zigui.row(.{ .cross = .center, .gap = .{ .px = 8 } }, &.{
+            watch_ui.badge(a, t, su.last, 13),
+            zigui.row(.{ .grow = 1, .min_width = 0 }, &.{zigui.text(watch_text.caption(a, w), .{
+                .size = 13,
+                .color = t.muted_foreground,
+                .truncate = true,
+            })}),
+        }),
+    }));
 }
 
 // The sends newest first as native rows: when, the value (sized to fit), and the change.
@@ -305,14 +319,14 @@ fn actions(a: std.mem.Allocator, t: *const Theme, app: *App) *Node {
         });
     }
     return zigui.row(.{ .gap = .{ .px = 12 }, .pad = .{ .px = 16 } }, &.{
-        zigui.row(.{ .grow = 1, .basis = 0 }, &.{list.button(.{
+        zigui.row(.{ .grow = 1, .basis = 0, .justify = .center }, &.{list.button(.{
             .label = "Clear History",
             .style = .destructive,
             .fill = true,
             .on_click = zigui.on(App, ask_clear),
             .ctx = app,
         })}),
-        zigui.row(.{ .grow = 1, .basis = 0 }, &.{list.button(.{
+        zigui.row(.{ .grow = 1, .basis = 0, .justify = .center }, &.{list.button(.{
             .label = "Stop Watching",
             .style = .destructive,
             .fill = true,
@@ -355,6 +369,48 @@ const detail_openers = blk: {
 };
 
 const testing = std.testing;
+
+// A test's stand-in for the frame's metrics: the layout test's own advance, so the two agree.
+fn approx(_: ?*const anyopaque, s: []const u8, size: f32) f32 {
+    return @as(f32, @floatFromInt(s.len)) * size * 0.55;
+}
+
+test "the big value stays inside the margins at every phone width" {
+    const w = try testing.allocator.create(Watch);
+    defer testing.allocator.destroy(w);
+    w.* = .{};
+    var e = watch_set.Entry.of(0, "139972592401.50");
+    e.number = true;
+    w.record(e);
+    w.record(watch_set.Entry.of(4_000, "139972592401.51"));
+    const m: watch_ui.Measure = .{ .ctx = null, .width = approx };
+    for ([_]f32{ 360, 393, 430 }) |width| {
+        var l = zigui.testing.Layout.init(testing.allocator, width, 200);
+        defer l.deinit();
+        l.begin(null);
+        try l.layout(head(l.fc.arena, l.fc.theme, w, width, m).?);
+        const v = try l.get("watch-sheet-value");
+        for (l.rects.items) |r| {
+            if (r.depth <= v.depth or r.text.len == 0) continue;
+            try testing.expect(r.x >= SIDE - 0.5);
+            try testing.expect(r.x + r.w <= width - SIDE + 0.5);
+        }
+        const head_r = try l.get("watch-sheet-head");
+        try testing.expect(head_r.h < 80); // the caption is one line
+    }
+}
+
+test "the phone caption leaves the rate to the figures" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const w = try testing.allocator.create(Watch);
+    defer testing.allocator.destroy(w);
+    w.* = .{};
+    w.record(watch_set.Entry.of(0, "10.00"));
+    w.record(watch_set.Entry.of(4_000, "12.00"));
+    const words = watch_text.caption(arena.allocator(), w);
+    try testing.expectEqualStrings("4s after the last send", words);
+}
 
 test "the desktop never builds the sheet, even asked to open it" {
     if (comptime is_touch) return error.SkipZigTest;

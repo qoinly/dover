@@ -103,10 +103,11 @@ pub fn sparkline(
         pts[i] = if (std.math.isFinite(up)) @floatCast(@min(up, 3.0e38)) else 0;
     }
     std.debug.assert(pts.len <= ch.MAX_POINTS);
-    const rising = pts[pts.len - 1] >= pts[0];
+    // Neutral: the badge beside it says which way the last send went, and a red line next to a
+    // green badge would say two things at once.
     const series = a.dupe(ch.Series, &.{.{
         .name = "Above the lowest",
-        .color = if (rising) t.success else t.destructive,
+        .color = color_maps.warn(t),
         .values = pts,
     }}) catch return null;
     return zigui.col(.{
@@ -121,7 +122,9 @@ pub fn sparkline(
         .gutter = 0, // no labels: the line starts at the chart's left edge
         .edge = true,
         .fill = filled,
-        .gradient = filled,
+        // A solid fill: the gradient is shaded per vertex, which seams across a segment's
+        // two triangles where the line turns steeply.
+        .gradient = false,
     }, height)});
 }
 
@@ -141,6 +144,32 @@ pub fn value_text(a: std.mem.Allocator, e: *const watch_set.Entry, size: f32) *N
         .muted = !has,
         .font_family = if (has) MONO else "",
     });
+}
+
+// Text measured with the frame's metrics (or a test's stand-in), for sizing that must not cut.
+pub const Measure = struct {
+    ctx: ?*const anyopaque,
+    width: *const fn (ctx: ?*const anyopaque, s: []const u8, size: f32) f32,
+};
+
+// A value's width in the mono face, semi-bold, as value_text draws it.
+pub fn frame_measure(f: *const zigui.Frame) Measure {
+    return .{ .ctx = f, .width = frame_value_width };
+}
+
+fn frame_value_width(ctx: ?*const anyopaque, s: []const u8, size: f32) f32 {
+    const f: *const zigui.Frame = @ptrCast(@alignCast(ctx.?));
+    return f.text_width(s, .{ .size = size, .font_family = MONO, .weight = .semi_bold });
+}
+
+// The largest size up to `max` at which `text`, measured, fits `room`; 10 at the least. Widths
+// scale with the size, so one measure at `max` gives the rest; a point off keeps rounding in.
+pub fn fit_measured(m: Measure, text: []const u8, room: f32, max: f32) f32 {
+    std.debug.assert(room > 0);
+    std.debug.assert(max >= 10);
+    const w = m.width(m.ctx, text, max);
+    if (w <= room) return max;
+    return @max(10, @floor(max * room / w) - 1);
 }
 
 const VALUE_FLOOR: f32 = 12;
@@ -170,12 +199,15 @@ pub fn figures_of(a: std.mem.Allocator, w: *const Watch) Figures {
 
 // The three figures as equal columns `width` wide in all, each value sized to fit its column, so
 // a long one never reaches the next.
+// Three equal columns, each label and number right-aligned as in a numeric table; the last one
+// ends at the row's right edge.
 pub fn figures_row(a: std.mem.Allocator, t: *const Theme, fig: Figures, width: f32) *Node {
     std.debug.assert(width > 0);
     const gap: f32 = 16;
     const col = @max(40, (width - 2 * gap) / 3);
+    const pm = sign_color(t, fig.per_minute);
     return zigui.row(.{ .gap = .{ .px = gap }, .name = "watch-figures" }, &.{
-        figure(a, t, "Per minute", fig.per_minute, sign_color(t, fig.per_minute), col),
+        figure(a, t, "Per minute", fig.per_minute, pm, col),
         figure(a, t, "Since first", fig.since, sign_color(t, fig.since), col),
         figure(a, t, "Sends", fig.sends, null, col),
     });
@@ -196,6 +228,7 @@ fn figure(
         .basis = 0,
         .gap = .{ .px = 2 },
         .min_width = 0,
+        .cross = .flex_end,
         .name = "watch-figure",
     }, &.{
         zigui.text(label, .{ .size = 11, .color = t.muted_foreground }),
