@@ -355,9 +355,9 @@ fn tree_row(f: *Frame, app: *App, id: []const u8, name: []const u8, depth: usize
         .on_click = on_pick,
         .click_ctx = p,
     }, &.{
-        zigui.col(.{ .width = @as(f32, @floatFromInt(depth)) * 16 }, &.{}),
-        zigui.icon(.folder, .{ .size = 14, .color = t.muted_foreground }),
-        zigui.text(name, .{ .size = 13, .color = if (sel) t.accent_foreground else t.foreground, .truncate = true }),
+        zigui.col(.{ .width = @as(f32, @floatFromInt(depth)) * 16, .shrink = 0 }, &.{}),
+        zigui.col(.{ .shrink = 0 }, &.{zigui.icon(.folder, .{ .size = 14, .color = t.muted_foreground })}),
+        zigui.col(.{ .grow = 1, .min_width = 0 }, &.{zigui.text(name, .{ .size = 13, .color = if (sel) t.accent_foreground else t.foreground, .truncate = true })}),
     });
 }
 

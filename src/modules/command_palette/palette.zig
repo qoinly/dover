@@ -239,7 +239,7 @@ fn request_row(f: *Frame, app: *App, e: *const State.Entry, match: ?search.Match
         .grpc => color_maps.grpc(t),
         .sse, .websocket, .graphql => t.primary,
     };
-    const method = zigui.row(.{ .width = 52, .cross = .center }, &.{
+    const method = zigui.row(.{ .width = 52, .shrink = 0, .cross = .center }, &.{
         zigui.text(badge_text, .{ .size = 11, .weight = .bold, .color = badge_color }),
     });
 
@@ -251,6 +251,7 @@ fn request_row(f: *Frame, app: *App, e: *const State.Entry, match: ?search.Match
 
     const pin_btn = zigui.row(.{
         .width = 24,
+        .shrink = 0,
         .height = 24,
         .radius = 4,
         .cross = .center,
