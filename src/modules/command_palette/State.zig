@@ -24,6 +24,12 @@ pub const Entry = struct {
     method: model.Method,
     name: []const u8,
     url: []const u8,
+    // Where the request sits, to tell same-named requests apart: its collection and the folder
+    // holding it ("" when it sits in the collection itself). `deep`: folders lie between the
+    // two, shown as one "...". Shared by every entry of that collection or folder.
+    collection: []const u8 = "",
+    folder: []const u8 = "",
+    deep: bool = false,
     segs: []const Seg = &.{}, // header/param/body/... fields, for deep search + match context
 };
 

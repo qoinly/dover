@@ -40,28 +40,40 @@ fn build_segs(a: std.mem.Allocator, req: model.Request) []const State.Seg {
     return segs.toOwnedSlice(a) catch &.{};
 }
 
-fn add_entry(a: std.mem.Allocator, out: *std.ArrayListUnmanaged(Entry), req: model.Request, ws: []const u8, ws_name: []const u8) void {
+// Where a request sits, as its entry keeps it: names already copied into the index arena.
+const Place = struct { ws: []const u8, ws_name: []const u8, collection: []const u8, folder: []const u8 = "", depth: usize = 0 };
+
+fn add_entry(a: std.mem.Allocator, out: *std.ArrayListUnmanaged(Entry), req: model.Request, at: Place) void {
     out.append(a, .{
         .rid = a.dupe(u8, req.id) catch return,
-        .ws = a.dupe(u8, ws) catch "",
-        .ws_name = a.dupe(u8, ws_name) catch "",
+        .ws = at.ws,
+        .ws_name = at.ws_name,
         .protocol = req.protocol,
         .method = req.method,
         .name = a.dupe(u8, req.name) catch "",
         .url = a.dupe(u8, req.url) catch "",
+        .collection = at.collection,
+        .folder = at.folder,
+        .deep = at.depth > 1,
         .segs = build_segs(a, req),
     }) catch {};
 }
 
-fn collect_folder(a: std.mem.Allocator, out: *std.ArrayListUnmanaged(Entry), fld: model.Folder, ws: []const u8, ws_name: []const u8) void {
-    for (fld.requests) |req| add_entry(a, out, req, ws, ws_name);
-    for (fld.folders) |sub| collect_folder(a, out, sub, ws, ws_name);
+fn collect_folder(a: std.mem.Allocator, out: *std.ArrayListUnmanaged(Entry), fld: model.Folder, parent: Place) void {
+    var at = parent;
+    at.folder = a.dupe(u8, fld.name) catch "";
+    at.depth = parent.depth + 1;
+    for (fld.requests) |req| add_entry(a, out, req, at);
+    for (fld.folders) |sub| collect_folder(a, out, sub, at);
 }
 
 fn collect_ws(a: std.mem.Allocator, out: *std.ArrayListUnmanaged(Entry), ws: *const model.Workspace, id: []const u8, name: []const u8) void {
+    const ws_id = a.dupe(u8, id) catch "";
+    const ws_name = a.dupe(u8, name) catch "";
     for (ws.collections) |col| {
-        for (col.requests) |req| add_entry(a, out, req, id, name);
-        for (col.folders) |fld| collect_folder(a, out, fld, id, name);
+        const at: Place = .{ .ws = ws_id, .ws_name = ws_name, .collection = a.dupe(u8, col.name) catch "" };
+        for (col.requests) |req| add_entry(a, out, req, at);
+        for (col.folders) |fld| collect_folder(a, out, fld, at);
     }
 }
 
@@ -179,26 +191,45 @@ test "ci_index matches case-insensitively at the right position" {
     try std.testing.expectEqual(@as(?usize, null), ci_index("ab", "abc"));
 }
 
-pub const Where = enum { name, url, content };
+pub const Where = enum { name, url, collection, folder, content };
 // Where the query landed in an entry, so the row can highlight the right field and, for a
 // content hit, name it ("body") and show a snippet.
 pub const Match = struct { where: Where, pos: usize, label: []const u8 = "", text: []const u8 = "" };
 
-// First hit wins by priority: name, then url, then the labeled segments (header/param/body/...).
+// First hit wins by priority: name, url, the folder holding it, its collection, then the labeled
+// segments (header/param/body/...).
 pub fn match_of(e: *const Entry, q: []const u8) ?Match {
     if (ci_index(e.name, q)) |p| return .{ .where = .name, .pos = p };
     if (ci_index(e.url, q)) |p| return .{ .where = .url, .pos = p };
+    if (ci_index(e.folder, q)) |p| return .{ .where = .folder, .pos = p };
+    if (ci_index(e.collection, q)) |p| return .{ .where = .collection, .pos = p };
     for (e.segs) |s| if (ci_index(s.text, q)) |p| return .{ .where = .content, .pos = p, .label = s.label, .text = s.text };
     return null;
 }
 
-// A name hit beats a URL hit beats a content-only hit; earlier positions rank slightly higher.
+// A name hit beats a URL hit beats a folder or collection hit beats a content-only hit; earlier
+// name positions rank slightly higher.
 pub fn score_of(m: Match) i32 {
     return switch (m.where) {
         .name => 300 - @as(i32, @intCast(@min(m.pos, 50))),
         .url => 100,
+        .folder, .collection => 50,
         .content => 10,
     };
+}
+
+test "a request's folder and collection match after its name and url" {
+    const e: Entry = .{ .rid = "r", .ws = "w", .ws_name = "", .method = .GET, .name = "Status", .url = "/v2/status", .collection = "Bank Gateway", .folder = "Inquiry" };
+    try std.testing.expectEqual(Where.name, match_of(&e, "stat").?.where);
+    try std.testing.expectEqual(Where.url, match_of(&e, "v2").?.where);
+    const fld = match_of(&e, "inq").?;
+    try std.testing.expectEqual(Where.folder, fld.where);
+    try std.testing.expectEqual(@as(usize, 0), fld.pos);
+    const col = match_of(&e, "gate").?;
+    try std.testing.expectEqual(Where.collection, col.where);
+    try std.testing.expectEqual(@as(usize, 5), col.pos);
+    try std.testing.expect(score_of(fld) < score_of(.{ .where = .url, .pos = 0 }));
+    try std.testing.expect(score_of(col) > score_of(.{ .where = .content, .pos = 0 }));
 }
 
 pub fn matches(label: []const u8, q: []const u8) bool {
