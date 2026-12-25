@@ -670,6 +670,20 @@ pub const App = struct {
         return net_fetch.request(app.sys, a, method, url, headers, body, max_len);
     }
 
+    // http_request that says why there was no answer: .ok {status, body, retry_after_s} or
+    // .failed {kind, err_name, ms}. Blocking, so callers run it on their own thread.
+    pub fn http_request_result(
+        app: *App,
+        a: std.mem.Allocator,
+        method: std.http.Method,
+        url: []const u8,
+        headers: []const net_fetch.Header,
+        body: []const u8,
+        max_len: usize,
+    ) net_fetch.Result {
+        return net_fetch.request_result(app.sys, a, method, url, headers, body, max_len);
+    }
+
     // Subscribe to a long-lived Server-Sent Events stream. Returns a handle the caller polls for
     // events (snapshot) and phase, then close()s; null on setup failure. A worker thread does the
     // blocking read, so this returns immediately.

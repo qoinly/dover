@@ -11,6 +11,7 @@ test {
     _ = @import("store/toml/merge.zig");
     _ = @import("net/http/http.zig");
     _ = @import("net/http/conn.zig");
+    _ = @import("net/fetch.zig");
     _ = @import("net/http/builder.zig");
     _ = @import("model/url_query.zig");
     _ = @import("modules/response/pretty.zig");

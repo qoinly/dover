@@ -7,19 +7,171 @@ const sse = @import("sse.zig");
 const Sys = @import("../platform/sys.zig").Sys;
 
 pub const Header = build.Header;
-pub const Response = struct { status: u16, body: []const u8 };
+// retry_after_s: the answer's Retry-After when it is a number of seconds (a date reads as none).
+pub const Response = struct { status: u16, body: []const u8, retry_after_s: ?u32 = null };
 
-// A one-shot HTTP(S) request: status + response body duped into `a`, or null on a transport error
-// or a body over max_len. The cookie jar and client-cert store are not involved. Blocking, so run
-// it off the UI thread.
-pub fn request(sys: Sys, a: std.mem.Allocator, method: std.http.Method, url: []const u8, headers: []const Header, body: []const u8, max_len: usize) ?Response {
-    const built: build.BuiltRequest = .{ .method = method, .url = url, .headers = headers, .body = body };
-    const opts: http.Options = .{ .timeout_ms = 30_000 };
+// Why a request got no answer, in words a person can act on.
+// offline: no network at all. dns: the name didn't resolve. blocked: it resolved, but no address
+// let a connection through. tls: the secure handshake failed. timeout: connected, no answer in
+// time. too_large: an answer longer than the caller takes.
+pub const FailKind = enum { offline, dns, blocked, tls, timeout, too_large, other };
+
+// err_name is static (@errorName or a literal); nothing of the request or the answer is kept.
+pub const Failure = struct { kind: FailKind, err_name: []const u8, ms: u32 };
+
+pub const Result = union(enum) { ok: Response, failed: Failure };
+
+const TIMEOUT_MS: u32 = 30_000;
+
+// A one-shot HTTP(S) request: status + response body duped into `a`, or why there was none. The
+// cookie jar and client-cert store are not involved. Blocking, so run it off the UI thread.
+pub fn request_result(
+    sys: Sys,
+    a: std.mem.Allocator,
+    method: std.http.Method,
+    url: []const u8,
+    headers: []const Header,
+    body: []const u8,
+    max_len: usize,
+) Result {
+    const built: build.BuiltRequest = .{
+        .method = method,
+        .url = url,
+        .headers = headers,
+        .body = body,
+    };
+    const opts: http.Options = .{ .timeout_ms = TIMEOUT_MS };
     var cancel: conn.Cancel = .{};
     var jar: cookies.Jar = .{ .enabled = false };
-    const rec = http.run(sys, built, opts, &cancel, &jar, a) catch return null;
-    if (rec.body_text.len > max_len) return null;
-    return .{ .status = rec.status_code, .body = rec.body_text };
+    const t0 = std.Io.Timestamp.now(sys.io, .awake).nanoseconds;
+    const got = http.run(sys, built, opts, &cancel, &jar, a);
+    const ms = elapsed_ms(t0, std.Io.Timestamp.now(sys.io, .awake).nanoseconds);
+    const rec = got catch |err| {
+        const name = @errorName(err);
+        const kind = kind_of(name, cancel.was_connected());
+        return .{ .failed = .{ .kind = kind, .err_name = name, .ms = ms } };
+    };
+    if (rec.body_text.len > max_len) {
+        return .{ .failed = .{ .kind = .too_large, .err_name = "BodyTooLarge", .ms = ms } };
+    }
+    const retry = retry_after_s(rec.headers);
+    return .{ .ok = .{ .status = rec.status_code, .body = rec.body_text, .retry_after_s = retry } };
+}
+
+// request_result without the reason: null when there was no answer.
+pub fn request(
+    sys: Sys,
+    a: std.mem.Allocator,
+    method: std.http.Method,
+    url: []const u8,
+    headers: []const Header,
+    body: []const u8,
+    max_len: usize,
+) ?Response {
+    return switch (request_result(sys, a, method, url, headers, body, max_len)) {
+        .ok => |r| r,
+        .failed => null,
+    };
+}
+
+fn elapsed_ms(from_ns: i96, to_ns: i96) u32 {
+    const d = @max(0, to_ns - from_ns);
+    std.debug.assert(d >= 0);
+    return @intCast(@min(@divTrunc(d, std.time.ns_per_ms), std.math.maxInt(u32)));
+}
+
+fn retry_after_s(headers: anytype) ?u32 {
+    for (headers) |h| {
+        if (!std.ascii.eqlIgnoreCase(h.key, "retry-after")) continue;
+        return std.fmt.parseInt(u32, std.mem.trim(u8, h.value, " \t"), 10) catch null;
+    }
+    return null;
+}
+
+// The kind of a failed request from its error's name. `connected`: a connection was made before
+// it failed, which tells a server that is slow from an address the network drops.
+pub fn kind_of(name: []const u8, connected: bool) FailKind {
+    std.debug.assert(name.len > 0);
+    const eql = std.mem.eql;
+    const has = struct {
+        fn f(hay: []const u8, needle: []const u8) bool {
+            return std.mem.indexOf(u8, hay, needle) != null;
+        }
+    }.f;
+    // Name lookups first: DetectingNetworkConfigurationFailed is a lookup, not a lost network.
+    const lookup = [_][]const u8{
+        "NameServer", "UnknownHost",                   "TemporaryName", "NameResolution",
+        "NoAddress",  "DetectingNetworkConfiguration", "HostLacks",     "ResolvConf",
+        "InvalidDns",
+    };
+    for (lookup) |part| if (has(name, part)) return .dns;
+    if (eql(u8, name, "NetworkUnreachable") or eql(u8, name, "NetworkDown")) return .offline;
+    if (eql(u8, name, "NetworkSubsystemFailed")) return .offline;
+    if (has(name, "Tls") or has(name, "Certificate") or has(name, "Handshake")) return .tls;
+    if (eql(u8, name, "BodyTooLarge")) return .too_large;
+    if (eql(u8, name, "Timeout")) return if (connected) .timeout else .blocked;
+    const unreached = [_][]const u8{
+        "ConnectionTimedOut", "HostUnreachable", "ConnectionRefused", "ConnectionResetByPeer",
+        "ConnectionReset",
+    };
+    for (unreached) |n| if (eql(u8, name, n)) return .blocked;
+    return .other;
+}
+
+test "a failed request's error name says what kind of failure it was" {
+    const t = std.testing;
+    const cases = [_]struct { []const u8, bool, FailKind }{
+        .{ "UnknownHostName", false, .dns },
+        .{ "NameServerFailure", false, .dns },
+        .{ "TemporaryNameServerFailure", false, .dns },
+        .{ "NoAddressReturned", false, .dns },
+        .{ "DetectingNetworkConfigurationFailed", false, .dns },
+        .{ "HostLacksNetworkAddresses", false, .dns },
+        .{ "NetworkUnreachable", false, .offline },
+        .{ "NetworkDown", false, .offline },
+        .{ "ConnectionTimedOut", false, .blocked },
+        .{ "HostUnreachable", false, .blocked },
+        .{ "ConnectionRefused", false, .blocked },
+        .{ "ConnectionResetByPeer", true, .blocked },
+        .{ "Timeout", false, .blocked },
+        .{ "Timeout", true, .timeout },
+        .{ "TlsInitializationFailed", true, .tls },
+        .{ "TlsAlertHandshakeFailure", true, .tls },
+        .{ "CertificateExpired", true, .tls },
+        .{ "CertificateHostMismatch", true, .tls },
+        .{ "BodyTooLarge", true, .too_large },
+        .{ "EndOfStream", true, .other },
+        .{ "OutOfMemory", false, .other },
+    };
+    for (cases) |c| try t.expectEqual(c[2], kind_of(c[0], c[1]));
+}
+
+test "Retry-After counts only as a number of seconds" {
+    const H = struct { key: []const u8, value: []const u8 };
+    const t = std.testing;
+    const spaced = [_]H{.{ .key = "Retry-After", .value = " 30" }};
+    try t.expectEqual(@as(?u32, 30), retry_after_s(&spaced));
+    try t.expectEqual(@as(?u32, 5), retry_after_s(&[_]H{.{ .key = "retry-after", .value = "5" }}));
+    const date = [_]H{.{ .key = "Retry-After", .value = "Wed, 21 Oct 2026 07:28:00 GMT" }};
+    try t.expectEqual(@as(?u32, null), retry_after_s(&date));
+    try t.expectEqual(@as(?u32, null), retry_after_s(&[_]H{.{ .key = "Age", .value = "3" }}));
+}
+
+test "a request to a port nothing listens on fails as unreached, with its error name" {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const sys: Sys = .{ .gpa = std.testing.allocator, .io = io, .env = std.process.Environ.empty };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // Bound and closed again, so the port is free and nothing answers on it.
+    const any = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
+    var server = try any.listen(io, .{});
+    const port = server.socket.address.getPort();
+    server.deinit(io);
+    const url = try std.fmt.allocPrint(arena.allocator(), "http://127.0.0.1:{d}/", .{port});
+    const got = request_result(sys, arena.allocator(), .GET, url, &.{}, "", 1024);
+    try std.testing.expect(got == .failed);
+    try std.testing.expectEqual(FailKind.blocked, got.failed.kind);
+    try std.testing.expectEqualStrings("ConnectionRefused", got.failed.err_name);
 }
 
 // A one-shot GET returning the 2xx body only (or null); a thin wrapper over request().

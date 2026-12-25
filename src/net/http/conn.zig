@@ -98,6 +98,9 @@ pub const Cancel = struct {
     mu: std.atomic.Mutex = .unlocked,
     flag: bool = false,
     expired: bool = false, // the request's deadline passed (a timeout, not the user's cancel)
+    // A socket was armed since the deadline started: the request got a connection, so a timeout
+    // after it is a slow server, not an address the network drops.
+    connected: bool = false,
     socket: ?std.posix.fd_t = null,
 
     // Tiny spinlock: the critical sections are a field write plus at most one shutdown()
@@ -110,6 +113,7 @@ pub const Cancel = struct {
         defer self.mu.unlock();
         self.flag = false;
         self.expired = false;
+        self.connected = false;
         self.socket = null;
     }
     pub fn request(self: *Cancel) void {
@@ -144,6 +148,12 @@ pub const Cancel = struct {
         defer self.mu.unlock();
         std.debug.assert(self.socket == null); // no request of this Cancel is in flight
         self.expired = false;
+        self.connected = false;
+    }
+    pub fn was_connected(self: *Cancel) bool {
+        self.lock();
+        defer self.mu.unlock();
+        return self.connected;
     }
     // disarm, also telling whether the deadline had passed first: a read the abort cut short
     // returns what it had, and the caller must not take that partial body for the response.
@@ -160,6 +170,7 @@ pub const Cancel = struct {
         self.lock();
         defer self.mu.unlock();
         self.socket = s;
+        self.connected = true;
         if (self.expired or self.flag) abort_socket(s);
     }
     pub fn disarm(self: *Cancel) void {
