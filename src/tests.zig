@@ -154,6 +154,7 @@ test {
     _ = @import("modules/request/gql_complete.zig");
     _ = @import("modules/command_palette/palette.zig");
     _ = @import("modules/command_palette/search.zig");
+    _ = @import("modules/command_palette/url_tail.zig");
 
     // collection export/import
     _ = @import("modules/collections/export/dover.zig");
