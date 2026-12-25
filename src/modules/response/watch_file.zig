@@ -83,41 +83,60 @@ pub fn load(
     std.debug.assert(set.is(ws, rid));
 }
 
+// The [[watch]] sections a file may name; past these, the rest are ignored.
+const FILE_WATCHES = 64;
+
 pub fn decode(doc: anytype, set: *Set) void {
     std.debug.assert(set.loaded);
     std.debug.assert(set.count == 0);
-    // A file holds at most MAX_ENTRIES per watch; one that holds more keeps its newest only,
-    // skipped over here rather than shifted out one by one.
-    var total: [ws_mod.MAX_WATCHES]u32 = @splat(0);
-    for (doc.sections) |sec| {
-        if (!std.mem.eql(u8, sec.path, "entry")) continue;
-        const i = sec.table.get_int("w") orelse continue;
-        if (i >= 0 and i < ws_mod.MAX_WATCHES) total[@intCast(i)] += 1;
-    }
-    var seen: [ws_mod.MAX_WATCHES]u32 = @splat(0);
+    // An entry names its watch by the watch's place among the file's [[watch]] sections. A
+    // section that isn't taken (a repeat, an over-long path, one past the cap) takes its
+    // entries with it, so none land on another watch; an entry may come before its watch.
+    var map: [FILE_WATCHES]?u8 = @splat(null);
+    var k: usize = 0;
     for (doc.sections) |sec| {
         const t = sec.table;
         if (std.mem.eql(u8, sec.path, "request")) {
             set.off = t.get_bool("off") orelse false;
             set.hidden = t.get_bool("hidden") orelse false;
             set.cards = t.get_bool("cards") orelse false;
-        } else if (std.mem.eql(u8, sec.path, "watch")) {
-            if (set.add(t.get_string("path") orelse continue) != .added) continue;
-            const w = &set.watches[set.count - 1];
-            w.unit.set(t.get_string("unit") orelse "");
-            w.trimmed = t.get_bool("trimmed") orelse false;
-        } else if (std.mem.eql(u8, sec.path, "entry")) {
-            const i = t.get_int("w") orelse continue;
-            if (i < 0 or i >= set.count) continue;
-            const wi: usize = @intCast(i);
-            seen[wi] += 1;
-            if (total[wi] - seen[wi] >= ws_mod.MAX_ENTRIES) { // older than the newest kept
-                set.watches[wi].trimmed = true;
-                continue;
-            }
-            decode_entry(t, &set.watches[wi]);
+            continue;
         }
+        if (!std.mem.eql(u8, sec.path, "watch")) continue;
+        if (k == FILE_WATCHES) break;
+        defer k += 1;
+        if (set.add(t.get_string("path") orelse continue) != .added) continue;
+        map[k] = set.count - 1;
+        const w = &set.watches[set.count - 1];
+        w.unit.set(t.get_string("unit") orelse "");
+        w.trimmed = t.get_bool("trimmed") orelse false;
     }
+    // A watch holds at most MAX_ENTRIES; a file with more keeps the newest only, skipped over
+    // here rather than shifted out one by one.
+    var total: [ws_mod.MAX_WATCHES]u32 = @splat(0);
+    for (doc.sections) |sec| if (entry_watch(sec, &map)) |wi| {
+        total[wi] += 1;
+    };
+    var seen: [ws_mod.MAX_WATCHES]u32 = @splat(0);
+    for (doc.sections) |sec| {
+        const wi = entry_watch(sec, &map) orelse continue;
+        seen[wi] += 1;
+        if (total[wi] - seen[wi] >= ws_mod.MAX_ENTRIES) { // older than the newest kept
+            set.watches[wi].trimmed = true;
+            continue;
+        }
+        decode_entry(sec.table, &set.watches[wi]);
+    }
+}
+
+// The set's watch an [[entry]] section belongs to, or null.
+fn entry_watch(sec: anytype, map: *const [FILE_WATCHES]?u8) ?usize {
+    if (!std.mem.eql(u8, sec.path, "entry")) return null;
+    const i = sec.table.get_int("w") orelse return null;
+    if (i < 0 or i >= FILE_WATCHES) return null;
+    const wi = map[@intCast(i)] orelse return null;
+    std.debug.assert(wi < ws_mod.MAX_WATCHES);
+    return wi;
 }
 
 fn decode_entry(t: anytype, w: *ws_mod.Watch) void {
@@ -323,6 +342,53 @@ test "a file moved under another request's name doesn't open as that request's" 
     load(sys, dir, K1, "ws", "req-2", s);
     try testing.expectEqual(@as(u8, 0), s.count);
     try testing.expect(!s.persist);
+}
+
+test "entries follow their watch by its place in the file, whatever the order or repeats" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text =
+        \\[[entry]]
+        \\w = 2
+        \\at = 1
+        \\v = "c"
+        \\
+        \\[[watch]]
+        \\path = "a"
+        \\
+        \\[[watch]]
+        \\path = "a"
+        \\
+        \\[[watch]]
+        \\path = "b"
+        \\
+        \\[[entry]]
+        \\w = 1
+        \\at = 2
+        \\v = "dup"
+        \\
+        \\[[entry]]
+        \\w = 0
+        \\at = 3
+        \\v = "a1"
+        \\
+        \\[[entry]]
+        \\w = 9
+        \\at = 4
+        \\v = "nowhere"
+    ;
+    const sets = try testing.allocator.alloc(Set, 1);
+    defer testing.allocator.free(sets);
+    sets[0].reset("ws", "r");
+    decode(try reader.parse(a, text), &sets[0]);
+    const s = &sets[0];
+    try testing.expectEqual(@as(u8, 2), s.count);
+    try testing.expectEqual(@as(u16, 1), s.watches[0].count);
+    try testing.expectEqualStrings("a1", s.watches[0].entries[0].value());
+    try testing.expectEqualStrings("b", s.watches[1].path.slice());
+    try testing.expectEqual(@as(u16, 1), s.watches[1].count);
+    try testing.expectEqualStrings("c", s.watches[1].entries[0].value());
 }
 
 test "a file with far too many entries keeps the newest 200 per watch" {

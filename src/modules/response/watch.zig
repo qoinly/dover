@@ -22,7 +22,9 @@ pub const Job = watch_extract.Job;
 // the one a file is read into when the key arrives after watching began in memory.
 var set: Set = .{};
 var scratch: Set = .{};
-var tried: ?watch_file.Key = null;
+// A hash of the key a file last failed to open under: retried only under another key. The key
+// itself is not kept around for it.
+var tried: ?u64 = null;
 
 var base_buf: [std.fs.max_path_bytes]u8 = undefined;
 var base_len: usize = 0;
@@ -76,8 +78,9 @@ fn ensure(app: *App, ws: []const u8, rid: []const u8) *Set {
     if (set.persist) return &set;
     const k = key(app) orelse return &set;
     // A file this key didn't open is tried again only under another key, not every frame.
-    if (tried) |t| if (std.mem.eql(u8, &t, &k)) return &set;
-    tried = k;
+    const fingerprint = std.hash.Wyhash.hash(0x7472_6965_64, &k);
+    if (tried) |t| if (t == fingerprint) return &set;
+    tried = fingerprint;
     watch_file.load(app.sys, base(), k, ws, rid, &scratch);
     if (!scratch.persist) return &set; // a file this key doesn't open: still memory only
     scratch.merge(&set);
@@ -120,6 +123,10 @@ pub fn body_path(pick_path: []const u8) ?[]const u8 {
     return null;
 }
 
+// Without the variables key, watching goes on in memory only: a switch to another request or
+// a restart drops it.
+pub const UNSAVED = "Not saved: unlock variables to keep history";
+
 pub fn is_watched(app: *App, pick_path: []const u8) bool {
     const s = active(app) orelse return false;
     if (s.off) return false;
@@ -152,6 +159,7 @@ pub fn toggle_value(app: *App, picked: Picked) void {
     e.number = picked.number;
     s.watches[s.count - 1].record(e);
     save(app, s);
+    if (!s.persist) return app.toast(UNSAVED, .default);
     app.toast("Watching value", .success);
 }
 
@@ -179,6 +187,9 @@ pub fn capture(app: *App, rid: []const u8, job: *Job) void {
 pub fn landed(app: *App, ws: []const u8, rid: []const u8, job: *const Job, at: i64) void {
     if (job.count == 0) return;
     if (ws.len == 0 or rid.len == 0) return;
+    // A send that started in another workspace lands after a switch: this workspace's key must
+    // not seal a file for that one. Dropped, as kept.landed drops it.
+    if (!std.mem.eql(u8, ws, app.workspace_id())) return;
     const s = ensure(app, ws, rid);
     if (land(s, on(app), job, if (at > 0) at else now_ms(app))) save(app, s);
 }
