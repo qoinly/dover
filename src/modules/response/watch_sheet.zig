@@ -237,24 +237,24 @@ fn detail_view(f: *Frame, app: *App, w: *const Watch, width: f32) *Node {
         }, &.{c}))) catch {};
     }
     const fig = watch_ui.figures_of(a, w);
-    kids.append(a, pad(zigui.row(.{
+    kids.append(a, pad(zigui.col(.{
         .bg = list.raised_surface(),
         .radius = 12,
         .pad = .{ .px = 12 },
-        .gap = .{ .px = 12 },
-    }, &.{
-        watch_ui.figure(t, "Per minute", fig.per_minute, watch_ui.sign_color(t, fig.per_minute)),
-        watch_ui.figure(t, "Since first", fig.since, watch_ui.sign_color(t, fig.since)),
-        watch_ui.figure(t, "Sends", fig.sends, null),
-    }))) catch {};
+    }, &.{watch_ui.figures_row(a, t, fig, width - 32 - 24)}))) catch {};
     if (w.count > 0) kids.append(a, history(a, t, w, watch_history.today(app), width)) catch {};
     kids.append(a, actions(a, t, app)) catch {};
     kids.append(a, zigui.col(.{ .height = 16 }, &.{})) catch {};
     return zigui.col(.{ .gap = .{ .px = 12 }, .name = "watch-sheet-detail" }, kids.items);
 }
 
+// The sheet's side margins only: the column's gap is the space between blocks.
 fn pad(n: *Node) *Node {
-    return zigui.col(.{ .pad = .{ .px = 16 } }, &.{n});
+    return zigui.row(.{}, &.{
+        zigui.col(.{ .width = 16, .shrink = 0 }, &.{}),
+        zigui.col(.{ .grow = 1, .min_width = 0 }, &.{n}),
+        zigui.col(.{ .width = 16, .shrink = 0 }, &.{}),
+    });
 }
 
 fn first_line(a: std.mem.Allocator, w: *const Watch) []const u8 {
@@ -293,12 +293,13 @@ fn history(a: std.mem.Allocator, t: *const Theme, w: *const Watch, day: i64, wid
             watch_ui.badge(a, t, if (st.first) null else st, 11),
         })) catch {};
     }
-    return list.list_section(.{ .header = "History" }, rows.items);
+    // first: the detail's own gap spaces it, the same as every block above.
+    return list.list_section(.{ .header = "History", .first = true }, rows.items);
 }
 
 fn actions(a: std.mem.Allocator, t: *const Theme, app: *App) *Node {
     if (comptime is_ios) {
-        return list.list_section(.{}, &.{
+        return list.list_section(.{ .first = true }, &.{
             destructive_row(a, t, "Clear History", zigui.on(App, ask_clear), app),
             destructive_row(a, t, "Stop Watching", zigui.on(App, ask_stop), app),
         });

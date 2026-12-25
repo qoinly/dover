@@ -18,10 +18,10 @@ const MONO = watch_ui.MONO;
 // (its path, value, change and line). A row, or Expand, grows it into the full panel on that
 // value (watch_modal.zig).
 
-pub const WIDTH: f32 = 560;
-const ROW_H: f32 = 58; // a closed row, about
+pub const WIDTH: f32 = 460;
+const ROW_H: f32 = 62; // a row, fixed so the scrolled list ends on a row
 const ROWS_SHOWN: f32 = 6; // past these the list scrolls
-const SPARK_W: f32 = 96;
+const SPARK_W: f32 = 72;
 
 // The chip in the bar, which the popover hangs from.
 pub var chip_rect: [4]f32 = .{ 0, 0, 0, 0 };
@@ -76,9 +76,8 @@ pub fn card(a: std.mem.Allocator, t: *const Theme, s: *const Set, room: f32) *No
         if (i > 0) rows.append(a, zigui.col(.{ .height = 1, .bg = t.border }, &.{})) catch {};
         rows.append(a, value_row(a, t, w, i)) catch {};
     }
-    const list_cap = @min(ROW_H * ROWS_SHOWN, room - 60);
     const list = zigui.scroll(&scroll, .{ .bar = .auto }, zigui.col(.{}, rows.items));
-    list.style.max_height = .{ .px = list_cap };
+    list.style.max_height = .{ .px = list_height(s.count, room - 60) };
     var kids: std.ArrayList(*Node) = .empty;
     kids.append(a, header(a, t, s)) catch {};
     kids.append(a, zigui.col(.{ .height = 1, .bg = t.border }, &.{})) catch {};
@@ -95,6 +94,16 @@ pub fn card(a: std.mem.Allocator, t: *const Theme, s: *const Set, room: f32) *No
         .on_click = absorb,
         .name = "watch-pop",
     }, kids.items);
+}
+
+// The list's height: every row, or as many whole rows as `room` holds (it scrolls for the rest),
+// so the last one shown is never cut through.
+pub fn list_height(rows: usize, room: f32) f32 {
+    std.debug.assert(rows > 0);
+    const row = ROW_H + 1; // a row and the rule under it
+    const shown_max = @min(ROWS_SHOWN, @max(1, @floor((room + 1) / row)));
+    const shown = @min(@as(f32, @floatFromInt(rows)), shown_max);
+    return shown * row - 1;
 }
 
 fn header(a: std.mem.Allocator, t: *const Theme, s: *const Set) *Node {
@@ -153,11 +162,7 @@ fn value_row(a: std.mem.Allocator, t: *const Theme, w: *const Watch, i: usize) *
     const path = if (w.path.n == 0) "body" else w.path.slice();
     var right: std.ArrayList(*Node) = .empty;
     right.append(a, watch_ui.badge(a, t, st, 12)) catch {};
-    const spark = watch_ui.sparkline(a, t, w, SPARK_W, 24, false);
-    right.append(a, spark orelse zigui.col(.{
-        .width = SPARK_W + watch_ui.CHART_GUTTER,
-        .shrink = 0,
-    }, &.{})) catch {};
+    if (watch_ui.sparkline(a, t, w, SPARK_W, 24, false)) |sp| right.append(a, sp) catch {};
     const head = zigui.row(.{ .cross = .center, .gap = .{ .px = 10 } }, &.{
         zigui.col(.{ .grow = 1, .min_width = 0, .gap = .{ .px = 3 } }, &.{
             zigui.text(path, .{
@@ -168,9 +173,11 @@ fn value_row(a: std.mem.Allocator, t: *const Theme, w: *const Watch, i: usize) *
             }),
             zigui.row(.{ .cross = .center, .gap = .{ .px = 6 } }, value_kids.items),
         }),
-        zigui.row(.{ .cross = .center, .shrink = 0 }, right.items),
+        zigui.row(.{ .cross = .center, .gap = .{ .px = 10 }, .shrink = 0 }, right.items),
     });
     return zigui.col(.{
+        .height = ROW_H,
+        .justify = .center,
         .pad = .{ .px = 12 },
         .hover_bg = zigui.mix(t.popover, t.muted, 0.35),
         .on_click = row_openers[i],
@@ -211,6 +218,13 @@ fn five(s: *Set) void {
             s.watches[i].record(watch_set.Entry.of(@intCast(k * 60_000), v));
         }
     }
+}
+
+test "the list ends on a whole row" {
+    try testing.expectEqual(@as(f32, 3 * 63 - 1), list_height(3, 900));
+    try testing.expectEqual(@as(f32, 6 * 63 - 1), list_height(8, 900)); // six, then it scrolls
+    try testing.expectEqual(@as(f32, 4 * 63 - 1), list_height(8, 4 * 63 + 30)); // no part row
+    try testing.expectEqual(@as(f32, 62), list_height(8, 10)); // one, at the least
 }
 
 test "the popover has a row and a line for each of five balances, inside its width" {

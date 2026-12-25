@@ -115,21 +115,27 @@ const COLS = [_]Col{
     .{ .width = 160, .right = true },
 };
 // The popover's open row has the room for four columns, narrower; Per minute is in its figures.
+// The panel's table: a fixed time, the value taking the rest, a change as wide as the widest
+// one, and the time since the send before; Per minute is in the figures above it.
 const COLS_NARROW = [_]Col{
-    .{ .width = 122, .right = false }, // room for "25 Dec 23:52:18"
+    .{ .width = 150, .right = false }, // room for "25 Dec 23:52:18.418"
     .{ .width = 0, .right = true },
+    .{ .width = 140, .right = true }, // "-1,200,000,000.00"
     .{ .width = 110, .right = true },
-    .{ .width = 96, .right = false },
 };
 
 pub const Fit = enum { wide, narrow };
 
+const COL_GAP: f32 = 24;
+pub const TABLE_PAD: f32 = 12; // each side, the figures above it share it
+
 fn gap_of(fit: Fit) f32 {
-    return if (fit == .wide) 24 else 12;
+    _ = fit;
+    return COL_GAP;
 }
 
 fn pad_of(fit: Fit) f32 {
-    return if (fit == .wide) 16 else 10;
+    return if (fit == .wide) 16 else TABLE_PAD;
 }
 
 fn cell(text: []const u8, i: usize, color: ?zigui.Rgba, mono: bool, fit: Fit) ?*Node {
@@ -202,7 +208,7 @@ pub const Row = struct {
 pub fn row_of(a: std.mem.Allocator, t: *const Theme, w: *const Watch, i: usize, day: i64) Row {
     const st = watch_set.step(w, i);
     var r: Row = .{
-        .sent = sent_text(a, st.entry.at_ms, day),
+        .sent = sent_text(a, st.entry.at_ms, day, same_second(w, i)),
         .value = watch_text.shown_value(a, st.entry),
         .value_muted = st.entry.state != .value,
         .change = if (w.trimmed) "" else "first",
@@ -264,21 +270,50 @@ pub fn rows(
     return out.items;
 }
 
-// "18:24:02" today, "24 Dec 18:24:02" on another day.
-pub fn sent_text(a: std.mem.Allocator, ms: i64, day: i64) []const u8 {
-    const l = zigui.napi.time.local(@divFloor(ms, 1000));
+// Whether send `i` shares its second with the send before or after it: two sends in one second
+// each show their milliseconds, so the rows tell apart.
+fn same_second(w: *const Watch, i: usize) bool {
+    std.debug.assert(i < w.count);
+    const sec = @divFloor(w.entries[i].at_ms, 1000);
+    if (i > 0 and @divFloor(w.entries[i - 1].at_ms, 1000) == sec) return true;
+    return i + 1 < w.count and @divFloor(w.entries[i + 1].at_ms, 1000) == sec;
+}
+
+// "18:24:02" today, "24 Dec 18:24:02" on another day; with `ms`, "18:24:02.418".
+pub fn sent_text(a: std.mem.Allocator, at: i64, day: i64, ms: bool) []const u8 {
+    const l = zigui.napi.time.local(@divFloor(at, 1000));
     std.debug.assert(l.month >= 1);
     std.debug.assert(l.month <= 12);
-    const clock = .{ l.hour, l.min, l.sec };
-    if (format.local(ms).day == day) {
-        return std.fmt.allocPrint(a, "{d:0>2}:{d:0>2}:{d:0>2}", clock) catch "";
-    }
+    const clock = std.fmt.allocPrint(a, "{d:0>2}:{d:0>2}:{d:0>2}", .{ l.hour, l.min, l.sec });
+    const time = clock catch "";
+    const milli: u64 = @intCast(@mod(at, 1000));
+    const tail = if (ms)
+        std.fmt.allocPrint(a, "{s}.{d:0>3}", .{ time, milli }) catch time
+    else
+        time;
+    if (format.local(at).day == day) return tail;
     const month = format.month_names[l.month - 1];
-    const words = "{d} {s} {d:0>2}:{d:0>2}:{d:0>2}";
-    return std.fmt.allocPrint(a, words, .{ l.mday, month, l.hour, l.min, l.sec }) catch "";
+    return std.fmt.allocPrint(a, "{d} {s} {s}", .{ l.mday, month, tail }) catch tail;
 }
 
 const testing = std.testing;
+
+test "two sends in one second show their milliseconds; others don't" {
+    const w = try testing.allocator.create(Watch);
+    defer testing.allocator.destroy(w);
+    w.* = .{};
+    w.record(watch_set.Entry.of(10_000, "1"));
+    w.record(watch_set.Entry.of(70_120, "2"));
+    w.record(watch_set.Entry.of(70_840, "3"));
+    try testing.expect(!same_second(w, 0));
+    try testing.expect(same_second(w, 1));
+    try testing.expect(same_second(w, 2));
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const day = format.local(70_000).day;
+    const text = sent_text(arena.allocator(), 70_840, day, true);
+    try testing.expect(std.mem.endsWith(u8, text, ".840"));
+}
 
 test "a send with no value shows why, with a dash for the figures" {
     const w = try testing.allocator.create(Watch);

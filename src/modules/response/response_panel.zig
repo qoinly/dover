@@ -188,13 +188,21 @@ fn mobile_stats(f: *Frame, app: *App, resp: *const model.ResponseRecord) *Node {
     // Wraps: a long status ("204 No Content") beside a failed-checks chip leaves no room on a
     // narrow phone, and a chip cut at the edge would hide the size. Fixed chrome over a growing
     // section: shrink 0, or a tall list's pressure squeezes it.
+    return chip_row(kids.toOwnedSlice(f.arena) catch &.{});
+}
+
+// The chips' row: the tab bar's 16 margins on both sides, and each line of chips spread to fill
+// it with equal gaps, so the row ends where the tabs below it end.
+fn chip_row(chips: []const *Node) *Node {
+    std.debug.assert(chips.len > 0);
     return zigui.row(.{
         .pad = .{ .px = 16 },
         .gap = .{ .px = 8 },
         .cross = .center,
         .wrap = true,
         .shrink = 0,
-    }, kids.toOwnedSlice(f.arena) catch &.{});
+        .name = "resp-chips",
+    }, chips);
 }
 
 // The watched values, after the status chips: the first value's name and its change, or how
@@ -281,6 +289,8 @@ fn watch_chip_node(f: *Frame, app: *App, w: ChipWords, fill: zigui.Rgba) *Node {
         .border = zigui.mix(fill, accent, 0.45),
         .border_width = 1,
         .shrink = 0,
+        .grow = 1,
+        .justify = .center,
         .on_click = zigui.on(App, open_watch_sheet),
         .click_ctx = app,
         .semantics = if (zigui.semantics.building())
@@ -314,6 +324,8 @@ fn tests_chip(f: *Frame, app: *App, resp: *const model.ResponseRecord, fill: zig
         .radius = CHIP_RADIUS,
         .bg = tint,
         .shrink = 0,
+        .grow = 1,
+        .justify = .center,
         .on_click = zigui.on(App, show_tests),
         .click_ctx = app,
         .semantics = spoken,
@@ -377,6 +389,8 @@ fn chip(f: *Frame, ic: ?zigui.Icon, s: []const u8, fg: zigui.Rgba, bg: zigui.Rgb
         .border = if (strong) bg else f.theme.border,
         .border_width = CHIP_OUTLINE,
         .shrink = 0,
+        .grow = 1,
+        .justify = .center,
     }, f.arena.dupe(*Node, kids[0..n]) catch &.{});
 }
 
@@ -606,6 +620,29 @@ test "the phone's response tabs are tabs in a tab bar, the shown section selecte
     try std.testing.expect(s.elements[2].role == .tab);
     try std.testing.expectEqual(@as(u16, 0), s.elements[2].parent);
     try std.testing.expect(s.elements[2].flags.selected);
+}
+
+test "the chips' row has the same margin on the left as on the right" {
+    var l = zigui.testing.Layout.init(std.testing.allocator, 390, 200);
+    defer l.deinit();
+    l.begin(null);
+    const c = [_]*Node{
+        zigui.row(.{ .height = 32, .width = 80, .grow = 1, .name = "c" }, &.{}),
+        zigui.row(.{ .height = 32, .width = 70, .grow = 1, .name = "c" }, &.{}),
+        zigui.row(.{ .height = 32, .width = 70, .grow = 1, .name = "c" }, &.{}),
+    };
+    try l.layout(chip_row(&c));
+    const row = try l.get("resp-chips");
+    var first: ?zigui.testing.Rect = null;
+    var last: zigui.testing.Rect = undefined;
+    for (l.rects.items) |r| if (std.mem.eql(u8, r.name, "c")) {
+        if (first == null) first = r;
+        last = r;
+    };
+    const lead = first.?.x - row.x;
+    const trail = row.x + row.w - (last.x + last.w);
+    try std.testing.expectApproxEqAbs(lead, trail, 0.5);
+    try std.testing.expectEqual(@as(f32, 16), lead);
 }
 
 test "the tests chip is spoken as a sentence in each state it shows" {

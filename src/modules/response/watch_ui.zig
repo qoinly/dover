@@ -69,11 +69,7 @@ pub fn badge(a: std.mem.Allocator, t: *const Theme, st: ?watch_set.Step, size: f
     }, &.{mark(a, t, m, size)});
 }
 
-// The chart's left gutter: line_chart keeps it for axis labels even with no grid. It sits
-// before the line as space.
-pub const CHART_GUTTER: f32 = 36;
-
-// The last sends as a line, `width` wide past the gutter: each the amount above the lowest of
+// The last sends as a line, `width` wide, edge to edge: each the amount above the lowest of
 // them (the chart's floor is zero, so the raw values would draw flat). Null with fewer than two
 // numbers, or when they never moved.
 pub fn sparkline(
@@ -114,7 +110,7 @@ pub fn sparkline(
         .values = pts,
     }}) catch return null;
     return zigui.col(.{
-        .width = if (width) |x| x + CHART_GUTTER else null,
+        .width = width,
         .height = height,
         .shrink = 0,
         .name = "watch-spark",
@@ -122,6 +118,8 @@ pub fn sparkline(
         .theme = t,
         .series = series,
         .grid = false,
+        .gutter = 0, // no labels: the line starts at the chart's left edge
+        .edge = true,
         .fill = filled,
         .gradient = filled,
     }, height)});
@@ -170,12 +168,39 @@ pub fn figures_of(a: std.mem.Allocator, w: *const Watch) Figures {
     };
 }
 
-pub fn figure(t: *const Theme, label: []const u8, value: []const u8, color: ?zigui.Rgba) *Node {
+// The three figures as equal columns `width` wide in all, each value sized to fit its column, so
+// a long one never reaches the next.
+pub fn figures_row(a: std.mem.Allocator, t: *const Theme, fig: Figures, width: f32) *Node {
+    std.debug.assert(width > 0);
+    const gap: f32 = 16;
+    const col = @max(40, (width - 2 * gap) / 3);
+    return zigui.row(.{ .gap = .{ .px = gap }, .name = "watch-figures" }, &.{
+        figure(a, t, "Per minute", fig.per_minute, sign_color(t, fig.per_minute), col),
+        figure(a, t, "Since first", fig.since, sign_color(t, fig.since), col),
+        figure(a, t, "Sends", fig.sends, null, col),
+    });
+}
+
+fn figure(
+    a: std.mem.Allocator,
+    t: *const Theme,
+    label: []const u8,
+    value: []const u8,
+    color: ?zigui.Rgba,
+    col: f32,
+) *Node {
+    _ = a;
     std.debug.assert(label.len > 0);
-    return zigui.col(.{ .grow = 1, .basis = 0, .gap = .{ .px = 2 }, .min_width = 0 }, &.{
+    return zigui.col(.{
+        .grow = 1,
+        .basis = 0,
+        .gap = .{ .px = 2 },
+        .min_width = 0,
+        .name = "watch-figure",
+    }, &.{
         zigui.text(label, .{ .size = 11, .color = t.muted_foreground }),
         zigui.text(value, .{
-            .size = 14,
+            .size = fit_size(value.len, col, 14),
             .weight = .semi_bold,
             .color = color,
             .font_family = MONO,
@@ -188,4 +213,27 @@ pub fn sign_color(t: *const Theme, text: []const u8) ?zigui.Rgba {
     if (text[0] == '+') return t.success;
     if (text[0] == '-') return t.destructive;
     return null;
+}
+
+const testing = std.testing;
+
+test "the three figures are equal columns, and a long one never reaches the next" {
+    var l = zigui.testing.Layout.init(testing.allocator, 330, 100);
+    defer l.deinit();
+    l.begin(null);
+    const fig: Figures = .{ .per_minute = "-82,336.12", .since = "-1,650,000.00", .sends = "6" };
+    try l.layout(figures_row(l.fc.arena, l.fc.theme, fig, 330));
+    var xs: [3][2]f32 = undefined;
+    var n: usize = 0;
+    for (l.rects.items) |r| {
+        if (!std.mem.eql(u8, r.name, "watch-figure")) continue;
+        xs[n] = .{ r.x, r.w };
+        n += 1;
+    }
+    try testing.expectEqual(@as(usize, 3), n);
+    try testing.expectApproxEqAbs(xs[0][1], xs[1][1], 0.5);
+    try testing.expectApproxEqAbs(xs[1][1], xs[2][1], 0.5);
+    // The widest value at its fitted size stays inside its column.
+    const size = fit_size(13, xs[1][1], 14);
+    try testing.expect(13 * size * MONO_ADVANCE <= xs[1][1]);
 }

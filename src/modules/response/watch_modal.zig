@@ -123,9 +123,13 @@ pub fn view(f: *Frame, app: *App) ?*Node {
     if (phase == .closed) return null;
     if (phase != .open) zigui.animate_motion();
     const target = target_rect(f.size.width, f.size.height);
-    const r = rect_at(from, target, t);
+    // With the system's Reduce Motion on, the panel doesn't grow: it fades in at its place.
+    const still = zigui.reduce_motion();
+    const r = if (still) target else rect_at(from, target, t);
+    const faded = still and t < 1;
     const i = s.find(chosen.slice()) orelse 0;
     const inner = panel(f.arena, f.theme, s, i, target[2], target[3], watch_history.today(app));
+    const veiled = zigui.layers(&.{ inner, zigui.fade_veil(f.theme.popover, 1 - t) });
     // Mid-growth the panel's box clips its full-size content, which settles in as it opens.
     const card = zigui.col(.{
         .width = r[2],
@@ -137,7 +141,7 @@ pub fn view(f: *Frame, app: *App) ?*Node {
         .backdrop_mask = true,
         .on_click = absorb,
         .name = "watch-modal",
-    }, &.{inner});
+    }, if (faded) &.{veiled} else &.{inner});
     // A dialog to a screen reader, as the app's other modals are: what is behind it is
     // neither read nor pressed while it is up.
     const sem = f.arena.create(zigui.Semantics) catch return null;
@@ -292,12 +296,16 @@ fn detail(
     }
     if (watch_ui.sparkline(a, t, w, null, 150, true)) |c| kids.append(a, c) catch {};
     const fig = watch_ui.figures_of(a, w);
-    kids.append(a, zigui.row(.{ .gap = .{ .px = 16 } }, &.{
-        watch_ui.figure(t, "Per minute", fig.per_minute, watch_ui.sign_color(t, fig.per_minute)),
-        watch_ui.figure(t, "Since first", fig.since, watch_ui.sign_color(t, fig.since)),
-        watch_ui.figure(t, "Sends", fig.sends, null),
+    // The figures share the table's inner edges: the same padding left and right.
+    const pad = watch_history.TABLE_PAD;
+    kids.append(a, zigui.row(.{}, &.{
+        zigui.col(.{ .width = pad, .shrink = 0 }, &.{}),
+        zigui.col(.{ .grow = 1, .min_width = 0 }, &.{
+            watch_ui.figures_row(a, t, fig, width - 40 - 2 * pad),
+        }),
+        zigui.col(.{ .width = pad, .shrink = 0 }, &.{}),
     })) catch {};
-    const fit: watch_history.Fit = if (width >= 920) .wide else .narrow;
+    const fit: watch_history.Fit = .narrow;
     var table: std.ArrayList(*Node) = .empty;
     table.append(a, watch_history.table_head(a, t, fit)) catch {};
     table.appendSlice(a, watch_history.rows(a, t, w, day, null, fit)) catch {};
