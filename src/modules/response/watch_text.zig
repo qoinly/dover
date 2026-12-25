@@ -47,10 +47,6 @@ pub fn signed(a: std.mem.Allocator, d: Decimal) []const u8 {
     return decimal.format(buf, d, true);
 }
 
-fn magnitude(d: Decimal) Decimal {
-    return .{ .units = if (d.units < 0) -d.units else d.units, .scale = d.scale };
-}
-
 pub const Tone = enum { muted, down, up, warn };
 
 // How the newest send moved: down, up, or a word for the rest.
@@ -62,17 +58,16 @@ pub fn mark_of(a: std.mem.Allocator, st: ?Step) Mark {
     if (s.first) return .{ .text = "first", .tone = .muted };
     if (s.change) |c| {
         if (c.sign() == 0) return .{ .text = "same", .tone = .muted };
-        const text = plain(a, magnitude(c));
-        return .{ .text = text, .tone = if (c.sign() < 0) .down else .up };
+        return .{ .text = signed(a, c), .tone = if (c.sign() < 0) .down else .up };
     }
     if (s.was_number and s.number == null) return .{ .text = "Not a number", .tone = .muted };
     if (s.same) return .{ .text = "same", .tone = .muted };
     return .{ .text = "changed", .tone = .warn };
 }
 
-// "45s", "2m 0s", "3h 5m", "2d 4h"; "<1s" in a column, "under 1s" in a sentence.
+// "45s", "2m 0s", "3h 5m", "2d 4h"; "Under 1s" on its own, "under 1s" in a sentence.
 pub fn gap_text(a: std.mem.Allocator, ms: i64) []const u8 {
-    if (ms < 1000) return "<1s";
+    if (ms < 1000) return "Under 1s";
     return gap_long(a, ms);
 }
 
@@ -200,7 +195,7 @@ test "the card's words: after the last send, per minute, and since the first" {
     const words = detail_lines(a, same)[0];
     try testing.expectEqualStrings("Same as the last send, 1m 1s earlier", words);
     try testing.expectEqualStrings("45s", gap_text(a, 45_400));
-    try testing.expectEqualStrings("<1s", gap_text(a, 10));
+    try testing.expectEqualStrings("Under 1s", gap_text(a, 10));
 }
 
 test "a value that stops being a number says so, with no math" {

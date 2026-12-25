@@ -26,6 +26,8 @@ const body_view = @import("../../modules/response/body_view.zig");
 const watch = @import("../../modules/response/watch.zig");
 const watch_view = @import("../../modules/response/watch_view.zig");
 const watch_history = @import("../../modules/response/watch_history.zig");
+const meta_bar = @import("../../modules/response/meta_bar.zig");
+const ResponseSection = @import("../../modules/response/response_section.zig").ResponseSection;
 const headers_view = @import("../../modules/response/headers_view.zig");
 const import_dialog = @import("../../modules/collections/import_dialog.zig");
 const import_values = @import("../../modules/collections/import_values.zig");
@@ -183,6 +185,8 @@ fn menu_view(f: *Frame, app: *App) ?*Node {
             action_sheet(f, app, "Value", null, resp_pick_items(f, app, off))
         else
             menu(f, app, &app.resp_pick_rect, resp_pick_items(f, app, off)),
+        // The response tabs that didn't fit the bar, under its "More" tab.
+        .resp_sections => menu(f, app, &meta_bar.more_rect, resp_section_items(f, app)),
         // A watched value's card: its ... button.
         .watch_card => |i| if (i >= watch_view.card_rects.len)
             null
@@ -272,7 +276,7 @@ fn path_hint(a: std.mem.Allocator, path: []const u8) []const u8 {
 fn watch_card_items() []const MenuEntry {
     const items = comptime [_]MenuEntry{
         .{ .id = "watch-history", .label = "Value History", .icon = .clock },
-        .{ .id = "watch-clear", .label = "Clear History", .icon = .arrow_clockwise },
+        .{ .id = "watch-clear", .label = "Clear History", .icon = .trash },
         .{ .kind = .separator },
         .{ .id = "watch-stop", .label = "Stop Watching", .icon = .eye_slash, .destructive = true },
     };
@@ -290,14 +294,43 @@ fn resp_actions_items(f: *Frame, app: *App) []const MenuEntry {
     items.append(f.arena, .{ .kind = .item, .id = "resp-copy", .label = "Copy response", .icon = .copy }) catch {};
     items.append(f.arena, .{ .kind = .item, .id = "resp-share", .label = "Share as image", .icon = .image }) catch {};
     items.append(f.arena, .{ .kind = .separator }) catch {};
-    if (is_touch) watch_actions(f, app, &items);
+    if (!is_touch) shed_view_items(f, app, &items);
+    if (is_touch or !meta_bar.shed.watch) watch_actions(f, app, &items);
     items.append(f.arena, .{ .kind = .item, .id = "resp-clear", .label = "Clear response", .icon = .trash }) catch {};
     return items.toOwnedSlice(f.arena) catch &.{};
 }
 
-// A phone has no response bar for the Watch switch and the eye: they sit in this menu.
+// The response tabs the bar had no room for.
+fn resp_section_items(f: *Frame, app: *App) []const MenuEntry {
+    const all = std.enums.values(ResponseSection);
+    var items: std.ArrayList(MenuEntry) = .empty;
+    for (all, 0..) |sec, i| {
+        if (meta_bar.shed.tab[i]) continue;
+        items.append(f.arena, .{
+            .kind = .radio,
+            .id = @tagName(sec),
+            .label = sec.label(),
+            .checked = app.response_section == sec,
+        }) catch {};
+    }
+    return items.toOwnedSlice(f.arena) catch &.{};
+}
+
+// Preview and Raw, when a narrow bar gave up its toggle for them.
+fn shed_view_items(f: *Frame, app: *App, items: *std.ArrayList(MenuEntry)) void {
+    if (meta_bar.shed.view_toggle) return;
+    const raw = app.response_view == .raw;
+    const views = [_]MenuEntry{
+        .{ .kind = .radio, .id = "resp-view-preview", .label = "Preview", .checked = !raw },
+        .{ .kind = .radio, .id = "resp-view-raw", .label = "Raw", .checked = raw },
+    };
+    items.appendSlice(f.arena, &views) catch {};
+    items.append(f.arena, .{ .kind = .separator }) catch {};
+}
+
+// A phone has no response bar for the Watch controls, and a narrow desktop bar gives them up:
+// they sit in this menu.
 fn watch_actions(f: *Frame, app: *App, items: *std.ArrayList(MenuEntry)) void {
-    std.debug.assert(is_touch);
     const s = watch.active(app) orelse return;
     if (s.count == 0) return;
     if (!s.off) {
@@ -473,6 +506,14 @@ fn on_select(app: *App, id: []const u8) void {
         return;
     }
 
+    if (which == .resp_sections) {
+        const all = std.enums.values(ResponseSection);
+        for (all) |sec| if (std.mem.eql(u8, id, @tagName(sec))) {
+            app.response_section = sec;
+        };
+        return;
+    }
+
     if (which == .watch_card) {
         const i = which.watch_card;
         if (std.mem.eql(u8, id, "watch-history")) return watch_history.open(app, i);
@@ -498,6 +539,8 @@ fn on_select(app: *App, id: []const u8) void {
         }
         if (std.mem.eql(u8, id, "resp-share")) return share_image.open(app);
         if (std.mem.eql(u8, id, "resp-watch-show")) return watch.show(app);
+        if (std.mem.eql(u8, id, "resp-view-preview")) app.response_view = .preview;
+        if (std.mem.eql(u8, id, "resp-view-raw")) app.response_view = .raw;
         if (std.mem.eql(u8, id, "resp-watch-hide")) return watch.hide(app);
         if (std.mem.eql(u8, id, "resp-watch-toggle")) return watch.toggle_request(app);
         if (std.mem.eql(u8, id, "resp-clear")) {
@@ -681,6 +724,10 @@ pub fn open_resp_header(app: *App, index: usize) void {
 
 pub fn open_resp_pick(app: *App, offset: usize) void {
     open(app, .{ .resp_pick = offset });
+}
+
+pub fn open_resp_sections(app: *App) void {
+    open(app, .resp_sections);
 }
 
 pub fn open_watch_card(app: *App, index: usize) void {

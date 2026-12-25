@@ -8,6 +8,7 @@ const App = @import("../../app.zig").App;
 const modal = @import("../../core/widget/modal.zig");
 const fonts = @import("../../core/theme/fonts.zig");
 const format = @import("format.zig");
+const color_maps = @import("../../core/theme/color_maps.zig");
 const watch = @import("watch.zig");
 const watch_set = @import("watch_set.zig");
 const watch_text = @import("watch_text.zig");
@@ -22,7 +23,7 @@ const is_touch = builtin.abi.isAndroid() or builtin.os.tag == .ios;
 const MONO = fonts.mono;
 const DASH = "\u{2014}";
 const SUBTITLE = "Every send of this request: when it ran, the value it returned, and how it " ++
-    "changed from the send before.";
+    "changed from the last send.";
 
 var shown = false;
 // The watch is found again by its path each frame: the set under it can change (a send, a
@@ -276,44 +277,63 @@ fn phone(f: *Frame, app: *App, w: *const Watch, today: i64) *Node {
         kids.append(f.arena, phone_row(f.arena, t, row_of(f.arena, t, w, i, today))) catch {};
     }
     const list = zigui.scroll(&scroll, .{}, zigui.col(.{}, kids.items));
-    list.style.max_height = .{ .px = @max(160, zigui.adaptive.sheet_room(f) - 260) };
+    list.style.max_height = .{ .px = @max(160, zigui.adaptive.sheet_room(f) - 380) };
     return zigui.adaptive.sheet(f, .{
         .state = &sheet,
         .content = zigui.col(.{}, &.{
-            zigui.col(.{ .pad = .{ .px = 20 }, .gap = .{ .px = 4 } }, &.{
-                zigui.text(title(f, app, w), .{
-                    .size = 17,
-                    .weight = .semi_bold,
-                    .color = t.foreground,
-                    .truncate = true,
-                }),
-                zigui.text(SUBTITLE, .{ .size = 13, .muted = true }),
-            }),
+            sheet_head(f, app, w),
             figures(f, w),
             list,
-            zigui.row(.{ .pad = .{ .px = 16 }, .gap = .{ .px = 8 }, .cross = .center }, &.{
-                zigui.adaptive.button(.{
-                    .label = "Stop Watching",
-                    .style = .destructive,
-                    .on_click = zigui.on(App, stop_shown),
-                    .ctx = app,
-                }),
-                zigui.adaptive.button(.{
-                    .label = "Clear History",
-                    .style = .gray,
-                    .on_click = zigui.on(App, clear_shown),
-                    .ctx = app,
-                }),
-                zigui.spacer(),
-                zigui.adaptive.button(.{
-                    .label = "Done",
-                    .on_click = zigui.on(App, close),
-                    .ctx = app,
-                }),
-            }),
+            actions(app, t),
         }),
         .on_dismiss = sheet_gone,
         .ctx = app,
+    });
+}
+
+// The title and the line under it; on iOS, Done in the sheet's top bar. A Material sheet goes
+// by a swipe down or Back.
+fn sheet_head(f: *Frame, app: *App, w: *const Watch) *Node {
+    const t = f.theme;
+    const words = zigui.col(.{ .grow = 1, .min_width = 0, .gap = .{ .px = 4 } }, &.{
+        zigui.text(title(f, app, w), .{
+            .size = 17,
+            .weight = .semi_bold,
+            .color = t.foreground,
+            .truncate = true,
+        }),
+        zigui.text(SUBTITLE, .{ .size = 13, .muted = true }),
+    });
+    if (comptime builtin.os.tag != .ios) return zigui.col(.{ .pad = .{ .px = 20 } }, &.{words});
+    return zigui.row(.{ .pad = .{ .px = 20 }, .gap = .{ .px = 12 }, .cross = .flex_start }, &.{
+        words,
+        zigui.adaptive.button(.{
+            .label = "Done",
+            .style = .plain,
+            .on_click = zigui.on(App, close),
+            .ctx = app,
+        }),
+    });
+}
+
+// The value's actions as the platform's own rows, in a section of their own at the end.
+fn actions(app: *App, t: *const Theme) *Node {
+    const red = color_maps.hue(t, .red);
+    return zigui.adaptive.list_section(.{}, &.{
+        zigui.adaptive.list_tile(.{
+            .title = "Clear History",
+            .icon = .trash,
+            .icon_color = red,
+            .on_click = zigui.on(App, clear_shown),
+            .ctx = app,
+        }),
+        zigui.adaptive.list_tile(.{
+            .title = "Stop Watching",
+            .icon = .eye_slash,
+            .icon_color = red,
+            .on_click = zigui.on(App, stop_shown),
+            .ctx = app,
+        }),
     });
 }
 

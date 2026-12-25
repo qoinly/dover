@@ -27,8 +27,13 @@ pub fn view(f: *Frame, app: *App, s: *const Set) *Node {
         .on_click = zigui.on(App, watch.toggle_cards),
         .ctx = app,
     })) catch {};
+    const section = list.list_section(.{ .header = "Watched values", .first = true }, rows.items);
+    if (s.persist) return zigui.col(.{ .shrink = 0, .name = "watch-list" }, &.{section});
     return zigui.col(.{ .shrink = 0, .name = "watch-list" }, &.{
-        list.list_section(.{ .header = "Watched values", .first = true }, rows.items),
+        section,
+        zigui.col(.{ .pad = .{ .px = 20 } }, &.{
+            zigui.text(watch.UNSAVED, .{ .size = 13, .muted = true }),
+        }),
     });
 }
 

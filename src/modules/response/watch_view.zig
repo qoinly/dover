@@ -47,45 +47,13 @@ pub fn view(f: *Frame, app: *App) ?*Node {
     return line(f.arena, f.theme, s, chips_fitting(f, s, pane));
 }
 
+// What the line shows: the first `count` chips whole, the first with its name only when even
+// it doesn't fit whole, or (count 0) just "+N".
+pub const Fit = struct { count: usize, name_only: bool = false };
+
 fn pane_width(f: *Frame, app: *App) f32 {
     const side: f32 = if (app.sidebar_collapsed) 0 else app.sidebar_w;
     return @max(0, f.size.width - side);
-}
-
-// The room the bar's Watch controls take, for the bar to shed its other items first.
-pub fn bar_width(app: *App) f32 {
-    const s = watch.active(app) orelse return 0;
-    if (s.count == 0) return 0;
-    return if (s.hidden and !s.off) 270 else 60;
-}
-
-// The response bar's Watch switch, and while the line is hidden a button that brings it back.
-// On a narrow pane (`roomy` false) the label goes and the button says less.
-pub fn bar_controls(f: *Frame, app: *App, roomy: bool) ?*Node {
-    const s = watch.active(app) orelse return null;
-    if (s.count == 0) return null;
-    var kids: std.ArrayList(*Node) = .empty;
-    if (s.hidden and !s.off) {
-        const label = if (roomy)
-            std.fmt.allocPrint(f.arena, "Show Watched ({d})", .{s.count}) catch ""
-        else
-            std.fmt.allocPrint(f.arena, "Show ({d})", .{s.count}) catch "";
-        kids.append(f.arena, zigui.button(label, .{
-            .variant = .ghost,
-            .size = .sm,
-            .icon = .eye,
-            .on_click = zigui.on(App, watch.show),
-        })) catch {};
-    } else if (roomy) {
-        kids.append(f.arena, zigui.text("Watch", .{ .size = 12, .muted = true })) catch {};
-    }
-    kids.append(f.arena, zigui.toggle(!s.off, "", .{
-        .a11y_label = "Watch values for this request",
-        .on_change = zigui.on(App, watch.toggle_request),
-    })) catch {};
-    std.debug.assert(kids.items.len <= 2);
-    const out = kids.toOwnedSlice(f.arena) catch &.{};
-    return zigui.row(.{ .cross = .center, .gap = .{ .px = 6 }, .shrink = 0 }, out);
 }
 
 const toggle_cards = zigui.on(App, watch.toggle_cards);
@@ -109,7 +77,7 @@ const LINE_BUTTONS = [_][]const u8{ "Show Cards", "Hide" };
 
 // How many whole chips fit beside the label and the buttons, with room kept for "+N" when
 // some don't. Measured with the frame's own text metrics.
-fn chips_fitting(f: *Frame, s: *const Set, pane: f32) usize {
+fn chips_fitting(f: *Frame, s: *const Set, pane: f32) Fit {
     var widths: [watch_set.MAX_WATCHES]f32 = undefined;
     var arena_buf: [512]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&arena_buf);
@@ -117,11 +85,13 @@ fn chips_fitting(f: *Frame, s: *const Set, pane: f32) usize {
         fba.reset();
         widths[i] = chip_width(f, fba.allocator(), w);
     }
+    const name: zigui.TextOpts = .{ .size = TEXT_SIZE, .font_family = MONO };
+    const first_name = 2 * CHIP_PAD + 2 + f.text_width(short_of(&s.watches[0]), name);
     const mono: zigui.TextOpts = .{ .size = TEXT_SIZE, .font_family = MONO };
     var fixed: f32 = 2 * 12 + f.text_width("Watching 8", .{ .size = 12 });
     for (LINE_BUTTONS) |b| fixed += f.text_width(b, .{ .size = 13 }) + 32 + CHIP_GAP;
     const plus = f.text_width("+8", mono) + 2 * CHIP_PAD + 2;
-    return fit_count(widths[0..s.count], pane - fixed - CHIP_GAP, plus);
+    return fit_count(widths[0..s.count], first_name, pane - fixed - CHIP_GAP, plus);
 }
 
 fn chip_width(f: *Frame, a: std.mem.Allocator, w: *const Watch) f32 {
@@ -138,12 +108,13 @@ fn chip_width(f: *Frame, a: std.mem.Allocator, w: *const Watch) f32 {
 }
 
 // The first chips whose widths fit in `room`, all of them when they do; otherwise as many as
-// fit beside a "+N" chip `plus` wide. Never fewer than one: a lone chip too wide gives up its
-// path's tail.
-pub fn fit_count(widths: []const f32, room: f32, plus: f32) usize {
+// fit beside a "+N" chip `plus` wide. With room for none whole, the first by its name alone
+// (`first_name` wide), else only "+N". A name is never cut.
+pub fn fit_count(widths: []const f32, first_name: f32, room: f32, plus: f32) Fit {
+    std.debug.assert(widths.len > 0);
     var total: f32 = 0;
     for (widths, 0..) |w, i| total += w + if (i > 0) CHIP_GAP else 0;
-    if (total <= room) return widths.len;
+    if (total <= room) return .{ .count = widths.len };
     var used: f32 = plus;
     var n: usize = 0;
     for (widths) |w| {
@@ -152,16 +123,23 @@ pub fn fit_count(widths: []const f32, room: f32, plus: f32) usize {
         n += 1;
     }
     std.debug.assert(n < widths.len);
-    return @max(n, 1);
+    if (n > 0) return .{ .count = n };
+    const beside: f32 = if (widths.len > 1) plus + CHIP_GAP else 0;
+    if (first_name + beside <= room) return .{ .count = 1, .name_only = true };
+    return .{ .count = 0 };
+}
+
+fn short_of(w: *const Watch) []const u8 {
+    return watch_text.short_path(w.path.slice());
 }
 
 // One line: "Watching 3", the chips that fit whole and a "+N" for the rest, and the buttons.
-pub fn line(a: std.mem.Allocator, t: *const Theme, s: *const Set, fit: usize) *Node {
+pub fn line(a: std.mem.Allocator, t: *const Theme, s: *const Set, fit: Fit) *Node {
     std.debug.assert(s.count > 0);
-    std.debug.assert(fit >= 1);
-    const shown = @min(fit, s.count);
+    std.debug.assert(fit.count <= s.count);
+    const shown = fit.count;
     var chips: std.ArrayList(*Node) = .empty;
-    for (s.active()[0..shown]) |*w| chips.append(a, chip(a, t, w, shown == 1)) catch {};
+    for (s.active()[0..shown]) |*w| chips.append(a, chip(a, t, w, fit.name_only)) catch {};
     if (shown < s.count) chips.append(a, more_chip(a, t, s.count - shown)) catch {};
     const count = std.fmt.allocPrint(a, "Watching {d}", .{s.count}) catch "Watching";
     return zigui.col(.{ .shrink = 0 }, &.{
@@ -188,7 +166,7 @@ pub fn line(a: std.mem.Allocator, t: *const Theme, s: *const Set, fit: usize) *N
     });
 }
 
-fn chip_box(t: *const Theme, shrinks: bool, kids: []const *Node) *Node {
+fn chip_box(t: *const Theme, kids: []const *Node) *Node {
     return zigui.row(.{
         .height = CHIP_H,
         .radius = CHIP_H / 2,
@@ -197,27 +175,22 @@ fn chip_box(t: *const Theme, shrinks: bool, kids: []const *Node) *Node {
         .pad = .{ .px = CHIP_PAD },
         .gap = .{ .px = CHIP_INNER_GAP },
         .cross = .center,
-        .shrink = if (shrinks) 1 else 0,
-        .min_width = if (shrinks) 0 else null,
+        .shrink = 0,
         .name = "watch-chip",
     }, kids);
 }
 
-// `alone`: the only chip shown, which may cut its path to fit; others are whole or not shown.
-fn chip(a: std.mem.Allocator, t: *const Theme, w: *const Watch, alone: bool) *Node {
+// `name_only`: the value and its change give way first, never the name.
+fn chip(a: std.mem.Allocator, t: *const Theme, w: *const Watch, name_only: bool) *Node {
     std.debug.assert(w.count <= watch_set.MAX_ENTRIES);
+    const name = zigui.text(short_of(w), .{ .size = TEXT_SIZE, .font_family = MONO });
+    if (name_only) return chip_box(t, &.{name});
     const sum = watch_set.summary(w);
     const st: ?watch_set.Step = if (sum) |su| su.last else null;
     const value = if (st) |x| watch_text.shown_value(a, x.entry) else "no value yet";
     const has_value = if (st) |x| x.entry.state == .value else false;
-    return chip_box(t, alone, &.{
-        zigui.row(.{ .min_width = 0, .shrink = 1 }, &.{
-            zigui.text(watch_text.short_path(w.path.slice()), .{
-                .size = TEXT_SIZE,
-                .font_family = MONO,
-                .truncate = true,
-            }),
-        }),
+    return chip_box(t, &.{
+        name,
         zigui.row(.{ .shrink = 0 }, &.{zigui.text(value, .{
             .size = TEXT_SIZE,
             .weight = if (has_value) .semi_bold else .normal,
@@ -295,7 +268,10 @@ pub fn cards(a: std.mem.Allocator, t: *const Theme, s: *const Set, pane: f32, ma
     var cells: std.ArrayList(*Node) = .empty;
     for (s.active(), 0..) |*w, i| cells.append(a, card(a, t, w, i, card_w)) catch {};
     if (s.count < watch_set.MAX_WATCHES) cells.append(a, hint_card(t)) catch {};
-    const count = std.fmt.allocPrint(a, "Watching {d}", .{s.count}) catch "Watching";
+    const count = if (s.persist)
+        std.fmt.allocPrint(a, "Watching {d}", .{s.count}) catch "Watching"
+    else
+        std.fmt.allocPrint(a, "Watching {d} \u{00b7} " ++ watch.UNSAVED, .{s.count}) catch "";
     const head = zigui.row(.{
         .height = 28,
         .cross = .center,
@@ -545,13 +521,17 @@ pub fn sample(s: *Set, long: bool) void {
 
 test "whole chips only: all when they fit, else as many as fit beside +N" {
     const w = [_]f32{ 200, 150, 150 };
-    try testing.expectEqual(@as(usize, 3), fit_count(&w, 600, 40));
-    try testing.expectEqual(@as(usize, 2), fit_count(&w, 500, 40)); // 40 + 8 + 200 + 8 + 150
-    try testing.expectEqual(@as(usize, 1), fit_count(&w, 300, 40));
-    try testing.expectEqual(@as(usize, 1), fit_count(&w, 50, 40)); // one, its path cut
+    try testing.expectEqual(Fit{ .count = 3 }, fit_count(&w, 90, 600, 40));
+    try testing.expectEqual(Fit{ .count = 2 }, fit_count(&w, 90, 500, 40));
+    try testing.expectEqual(Fit{ .count = 1 }, fit_count(&w, 90, 300, 40));
+    // No room for one whole: the first by its name, and then not even that.
+    try testing.expectEqual(Fit{ .count = 1, .name_only = true }, fit_count(&w, 90, 150, 40));
+    try testing.expectEqual(Fit{ .count = 0 }, fit_count(&w, 90, 100, 40));
+    const one = [_]f32{200};
+    try testing.expectEqual(Fit{ .count = 1, .name_only = true }, fit_count(&one, 90, 95, 40));
 }
 
-fn lay_line(l: *zigui.testing.Layout, s: *const Set, fit: usize) !void {
+fn lay_line(l: *zigui.testing.Layout, s: *const Set, fit: Fit) !void {
     l.begin(null);
     try l.layout(line(l.fc.arena, l.fc.theme, s, fit));
 }
@@ -564,7 +544,7 @@ test "the compact line is one 32 px row of whole, spaced chips and a +N" {
     s.watches[2].record(watch_set.Entry.of(0, "active"));
     var l = zigui.testing.Layout.init(testing.allocator, 900, 200);
     defer l.deinit();
-    try lay_line(&l, s, 2);
+    try lay_line(&l, s, .{ .count = 2 });
     const row = try l.get("watch-line");
     try testing.expectEqual(LINE_H, row.h);
     var xs: [2][2]f32 = undefined;
@@ -583,17 +563,15 @@ test "the compact line is one 32 px row of whole, spaced chips and a +N" {
     try testing.expect(more.x + more.w <= chips.x + chips.w); // nothing cut at the buttons
 }
 
-test "a lone chip with a long path cuts the path, not the chip" {
+test "with no room, the line shows only +N, never a cut chip" {
     const s = try testing.allocator.create(Set);
     defer testing.allocator.destroy(s);
     sample(s, true);
     var l = zigui.testing.Layout.init(testing.allocator, 520, 200);
     defer l.deinit();
-    try lay_line(&l, s, 1);
-    const chip_r = try l.get("watch-chip");
-    const chips = try l.get("watch-chips");
-    try testing.expect(chip_r.x + chip_r.w <= chips.x + chips.w + 0.5);
-    try testing.expectEqual(CHIP_H, chip_r.h);
+    try lay_line(&l, s, .{ .count = 0 });
+    try testing.expect(l.find("watch-chip") == null);
+    _ = try l.get("watch-more");
 }
 
 test "the cards flow into rows of at least 280 px, never past the pane" {
@@ -669,7 +647,7 @@ test "random sets of odd values lay out without a crash" {
             l.fc.arena,
             l.fc.theme,
             s,
-            r.uintLessThan(usize, s.count) + 1,
+            .{ .count = r.uintLessThan(usize, s.count + 1), .name_only = r.boolean() },
         );
         try l.layout(root);
     }
