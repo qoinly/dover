@@ -280,17 +280,20 @@ const android_dns = if (builtin.abi == .android) struct {
         var it = res;
         while (it) |ai| : (it = ai.next) {
             const sa = ai.addr orelse continue;
-            if (sockaddr_ip(ai.family, @ptrCast(sa), port)) |ip| n = add_unique(out, n, ip);
+            const ip = sockaddr_ip(ai.family, @ptrCast(sa), ai.addrlen, port) orelse continue;
+            n = add_unique(out, n, ip);
         }
         if (n == 0) return error.UnknownHostName;
         return n;
     }
 } else struct {};
 
-// The address in a bionic sockaddr of `family`, or null for any other family.
-fn sockaddr_ip(family: c_int, p: [*]const u8, port: u16) ?net.IpAddress {
-    if (family == 2) return .{ .ip4 = .{ .bytes = p[4..8].*, .port = port } }; // sockaddr_in: addr at 4
-    if (family == 10) return .{ .ip6 = .{ .port = port, .bytes = p[8..24].* } }; // sockaddr_in6: addr at 8
+// The address in a bionic sockaddr of `family` and `len` bytes, or null for any other family or a
+// sockaddr too short to hold the address.
+fn sockaddr_ip(family: c_int, p: [*]const u8, len: usize, port: u16) ?net.IpAddress {
+    // sockaddr_in: family(2) port(2) addr(4); sockaddr_in6: family(2) port(2) flow(4) addr(16).
+    if (family == 2 and len >= 8) return .{ .ip4 = .{ .bytes = p[4..8].*, .port = port } };
+    if (family == 10 and len >= 24) return .{ .ip6 = .{ .port = port, .bytes = p[8..24].* } };
     return null;
 }
 
@@ -896,8 +899,7 @@ test "a connect moves on from an address that never answers or is refused, and a
     try testing.expect(now_ns(io) - t0 < STAGGER_NS);
 }
 
-test "every address a bionic lookup gives is kept in order, a repeat once, so the race can move past a blocked one" {
-    // sockaddr_in: family(2) port(2) addr(4); sockaddr_in6: family(2) port(2) flow(4) addr(16).
+test "every address a bionic lookup gives is kept in order, once each, so the race can move on" {
     var in4a: [16]u8 = @splat(0);
     in4a[4..8].* = .{ 104, 21, 64, 213 };
     var in4b: [16]u8 = @splat(0);
@@ -908,14 +910,15 @@ test "every address a bionic lookup gives is kept in order, a repeat once, so th
 
     var out: [ADDR_MAX]net.IpAddress = undefined;
     var n: usize = 0;
-    for ([_]struct { fam: c_int, p: [*]const u8 }{
-        .{ .fam = 2, .p = &in4a },
-        .{ .fam = 1, .p = &unix }, // AF_UNIX: not an address to dial
-        .{ .fam = 2, .p = &in4b },
-        .{ .fam = 2, .p = &in4a }, // the same address again
-        .{ .fam = 10, .p = &in6 },
+    for ([_]struct { fam: c_int, p: [*]const u8, len: usize }{
+        .{ .fam = 2, .p = &in4a, .len = in4a.len },
+        .{ .fam = 1, .p = &unix, .len = unix.len }, // AF_UNIX: not an address to dial
+        .{ .fam = 2, .p = &in4b, .len = in4b.len },
+        .{ .fam = 2, .p = &in4a, .len = in4a.len }, // the same address again
+        .{ .fam = 10, .p = &in6, .len = 20 }, // too short for sockaddr_in6: skipped
+        .{ .fam = 10, .p = &in6, .len = in6.len },
     }) |e| {
-        if (sockaddr_ip(e.fam, e.p, 443)) |ip| n = add_unique(&out, n, ip);
+        if (sockaddr_ip(e.fam, e.p, e.len, 443)) |ip| n = add_unique(&out, n, ip);
     }
     try std.testing.expectEqual(@as(usize, 3), n);
     try std.testing.expectEqualSlices(u8, &.{ 104, 21, 64, 213 }, &out[0].ip4.bytes);
@@ -927,7 +930,10 @@ test "every address a bionic lookup gives is kept in order, a repeat once, so th
 test "a full address list takes no more" {
     var out: [2]net.IpAddress = undefined;
     var n: usize = 0;
-    for (0..4) |i| n = add_unique(&out, n, .{ .ip4 = .{ .bytes = .{ 10, 0, 0, @intCast(i) }, .port = 80 } });
+    for (0..4) |i| {
+        const ip: net.IpAddress = .{ .ip4 = .{ .bytes = .{ 10, 0, 0, @intCast(i) }, .port = 80 } };
+        n = add_unique(&out, n, ip);
+    }
     try std.testing.expectEqual(@as(usize, 2), n);
     try std.testing.expectEqual(@as(u8, 1), out[1].ip4.bytes[3]);
 }
