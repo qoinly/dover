@@ -51,9 +51,6 @@ pub const State = struct {
     cq: [QCACHE]u8 = undefined,
     cq_len: usize = 0,
     cseq: u64 = std.math.maxInt(u64),
-    // Set when find switched the response from Preview to Raw to expose the find bar, so closing
-    // restores the Preview (the click-to-assert tree the user started from).
-    resp_forced_raw: bool = false,
 };
 
 // Clicking a bar field claims focus for it (the query is also claimed by open(),
@@ -117,30 +114,12 @@ fn visible_target(app: *App) Target {
     return .none;
 }
 
-// The chosen target, forcing the response out of the value-tree Preview into Raw so the find bar
-// and match highlights have a text editor to live in. Records the switch for restore-on-close.
+// The chosen target. Find searches the view on screen: a response on Preview stays there, its
+// pretty text and colors kept, and Raw finds over the body as received.
 fn resolve_target(app: *App) Target {
     var t = focused_target(app);
     if (t == .none) t = visible_target(app);
-    to_raw(app, t);
     return t;
-}
-
-// The desktop finds over the response's Raw text (the body exactly as received), and closing
-// goes back to the Preview it came from. A phone finds in the view on screen (its Preview
-// keeps its colors).
-fn to_raw(app: *App, t: Target) void {
-    if (is_touch) return;
-    if (t != .resp or app.response_view != .preview) return;
-    app.response_view = .raw;
-    app.find.resp_forced_raw = true;
-}
-
-fn restore_view(app: *App) void {
-    if (app.find.resp_forced_raw) {
-        app.response_view = .preview;
-        app.find.resp_forced_raw = false;
-    }
 }
 
 pub fn open(app: *App) void {
@@ -150,7 +129,6 @@ pub fn open(app: *App) void {
 // Opens find over editor `t` (a phone screen's bar button names the editor it shows).
 pub fn open_on(app: *App, t: Target) void {
     if (t == .none) return;
-    to_raw(app, t);
     app.find.open = true;
     app.find.goto_open = false;
     app.find.armed = false;
@@ -162,7 +140,6 @@ pub fn open_on(app: *App, t: Target) void {
 pub fn close(app: *App) void {
     app.find.open = false;
     app.find.target = .none;
-    restore_view(app);
 }
 
 // Go to line (Cmd/Ctrl+G): a one-field bar; typing a number + Enter jumps there.
@@ -177,7 +154,6 @@ pub fn goto_open(app: *App) void {
 fn goto_close(app: *App) void {
     app.find.goto_open = false;
     app.find.target = .none;
-    restore_view(app);
 }
 fn goto_jump(app: *App) void {
     const s = &app.find;
