@@ -107,6 +107,10 @@ const update_state = @import("modules/update/state.zig");
 const update_ui = @import("modules/update/ui.zig");
 const handoff = @import("modules/update/handoff.zig");
 const build_options = @import("build_options");
+const color_maps = @import("core/theme/color_maps.zig");
+// The test build has no build number.
+const app_build: u32 = if (@hasDecl(build_options, "build")) build_options.build else 0;
+const app_version_label = @import("core/version_label.zig").label(build_options.version, app_build);
 
 const Frame = zigui.Frame;
 const Node = zigui.Node;
@@ -682,6 +686,24 @@ pub const App = struct {
         max_len: usize,
     ) net_fetch.Result {
         return net_fetch.request_result(app.sys, a, method, url, headers, body, max_len);
+    }
+
+    // What the footer and About show: "v2.0.2 (build 2026122501)".
+    pub fn version_label(_: *const App) []const u8 {
+        return app_version_label;
+    }
+
+    // The hue the app's warnings use on theme `t` (amber on a light theme, peach on a dark one).
+    pub fn warn_color(_: *const App, t: *const zigui.Theme) zigui.Rgba {
+        return color_maps.warn(t);
+    }
+
+    // Look for a newer Dover now: the update check on a computer, the download page on a phone,
+    // where the store updates the app.
+    pub fn check_for_updates(app: *App) void {
+        const mobile = comptime builtin.abi.isAndroid() or builtin.os.tag == .ios;
+        if (mobile) return app.open_url(update_ui.DOWNLOAD_URL);
+        update_ui.check_now(app);
     }
 
     // Subscribe to a long-lived Server-Sent Events stream. Returns a handle the caller polls for
