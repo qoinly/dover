@@ -5,6 +5,7 @@
 // shared per-frame work; this builds only the mobile tree over the state it leaves.
 const dvex_dialog = @import("../modules/environments/dvex_dialog.zig");
 const share_image = @import("../modules/response/share_image.zig");
+const watch_history = @import("../modules/response/watch_history.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const zigui = @import("zigui");
@@ -1618,6 +1619,7 @@ fn close_top_overlay(app: *App) void {
     // Its sheet goes the way a swipe takes it, so the passphrase is wiped on the way out.
     if (app.dvex_dialog.open) return dvex_dialog.dismiss(app);
     if (app.share_image.open) return share_image.dismiss(app);
+    if (watch_history.is_open()) return watch_history.close(app);
     app.variant_picker.open = false;
     app.import_dialog.open = false;
     app.export_dialog.open = false;

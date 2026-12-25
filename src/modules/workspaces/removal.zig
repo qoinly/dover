@@ -22,6 +22,7 @@ const history_store = @import("../../store/history_store.zig");
 const variant_locks = @import("../../store/variant_lock_store.zig");
 const parked = @import("../tabs/parked.zig");
 const kept = @import("../response/kept.zig");
+const watch = @import("../response/watch.zig");
 const git = @import("../sync/git.zig");
 const switcher = @import("switcher.zig");
 const confirm_dialog = @import("../../core/widget/confirm_dialog.zig");
@@ -429,6 +430,7 @@ fn forget(app: *App, a: std.mem.Allocator, id: []const u8) void {
     variant_locks.Locks.drop_workspace(app.sys, id);
     parked.forget_workspace(app.sys.gpa, id);
     kept.forget_workspace(app, id);
+    watch.forget_workspace(app, id);
     addon.workspace_removed(app, id);
 }
 

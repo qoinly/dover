@@ -11,6 +11,7 @@ const format = @import("format.zig");
 const body_type = @import("body_type.zig");
 const overlay = @import("../../core/shell/overlay.zig");
 const cookies = @import("../../net/http/cookies.zig");
+const watch_view = @import("watch_view.zig");
 
 const ResponseSection = rs.ResponseSection;
 const ResponseView = rs.ResponseView;
@@ -124,6 +125,7 @@ fn right_cluster(f: *Frame, app: *App, resp: *const model.ResponseRecord) *Node 
             .click_ctx = app,
         })) catch {};
     }
+    if (watch_view.bar_controls(f, app)) |w| kids.append(f.arena, w) catch {};
     kids.append(f.arena, zigui.text(status, .{ .size = 12, .weight = .semi_bold, .truncate = true, .color = color_maps.status_color(resp.status_code, t) })) catch {};
     // Latency + size stay put (hover reveals the timeline / size breakdown HUDs); they shed their
     // text and collapse to a bare icon when the pane is narrow.

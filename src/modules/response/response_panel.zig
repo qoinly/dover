@@ -22,6 +22,7 @@ const console_view = @import("console_view.zig");
 const tests_view = @import("tests_view.zig");
 const touch_list = @import("touch_list.zig");
 const sse_view = @import("sse_view.zig");
+const watch_view = @import("watch_view.zig");
 
 // The lower response pane: a titleless placeholder until a request has run (the resize
 // handle above is the only divider), then the meta bar over the active section.
@@ -114,7 +115,7 @@ fn gql_error_banner(f: *Frame, resp: *const model.ResponseRecord) ?*Node {
 
 fn content(f: *Frame, app: *App, resp: *const model.ResponseRecord) *Node {
     return switch (app.response_section) {
-        .body => body_content(f, app, resp),
+        .body => watched_body(f, app, resp),
         .headers => headers_view.view(f, app, resp),
         .cookies => cookies_view.view(f, app, resp),
         .console => console_view.view(f, app, resp),
@@ -358,6 +359,13 @@ fn section_tabs(t: *const zigui.Theme, cells: []const *Node) *Node {
         zigui.row(.{ .semantics = &.{ .role = .tab_bar, .merge = false } }, cells),
         zigui.col(.{ .height = 1, .bg = t.border }, &.{}),
     });
+}
+
+// The Body section: the watched values, when there are any to show, over the body.
+fn watched_body(f: *Frame, app: *App, resp: *const model.ResponseRecord) *Node {
+    const body = body_content(f, app, resp);
+    const line = watch_view.view(f, app) orelse return body;
+    return zigui.col(.{ .grow = 1 }, &.{ line, zigui.col(.{ .grow = 1 }, &.{body}) });
 }
 
 // Whether the Body section shows the body as text (what find searches): every body but a

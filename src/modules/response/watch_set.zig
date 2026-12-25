@@ -1,0 +1,309 @@
+const std = @import("std");
+const decimal = @import("decimal.zig");
+const Decimal = decimal.Decimal;
+
+// The values one request watches across its sends, and what each send saw. Fixed arrays, so
+// a request's whole watch history lives in one block that is never resized: a few watches
+// per request, a capped history per watch.
+
+pub const MAX_WATCHES = 8;
+pub const MAX_ENTRIES = 200;
+pub const VALUE_MAX = 64;
+pub const PATH_MAX = 192;
+pub const UNIT_MAX = 8;
+pub const ID_MAX = 64;
+
+comptime {
+    std.debug.assert(VALUE_MAX <= 255); // a u8 length
+    std.debug.assert(PATH_MAX <= 255);
+    std.debug.assert(MAX_ENTRIES <= std.math.maxInt(u16));
+}
+
+// One send's value. Text past VALUE_MAX is cut for showing; the hash is of all of it, so
+// "same" is told from the whole value.
+pub const Entry = struct {
+    at_ms: i64 = 0,
+    hash: u64 = 0,
+    len: u8 = 0,
+    bytes: [VALUE_MAX]u8 = undefined,
+
+    pub fn value(e: *const Entry) []const u8 {
+        return e.bytes[0..e.len];
+    }
+
+    pub fn of(at_ms: i64, raw: []const u8) Entry {
+        var e: Entry = .{ .at_ms = at_ms, .hash = std.hash.Wyhash.hash(0, raw) };
+        const cut = utf8_cut(raw, VALUE_MAX);
+        for (cut, 0..) |ch, i| e.bytes[i] = if (ch < 0x20) ' ' else ch;
+        e.len = @intCast(cut.len);
+        std.debug.assert(e.len <= VALUE_MAX);
+        return e;
+    }
+};
+
+// The longest start of `s` that is at most `max` bytes and doesn't end inside a character.
+pub fn utf8_cut(s: []const u8, max: usize) []const u8 {
+    if (s.len <= max) return s;
+    var n = max;
+    while (n > 0 and (s[n] & 0xC0) == 0x80) n -= 1;
+    std.debug.assert(n <= max);
+    return s[0..n];
+}
+
+fn Text(comptime N: usize) type {
+    return struct {
+        b: [N]u8 = undefined,
+        n: u8 = 0,
+        const Self = @This();
+        pub fn set(self: *Self, s: []const u8) void {
+            const cut = utf8_cut(s, N);
+            @memcpy(self.b[0..cut.len], cut);
+            self.n = @intCast(cut.len);
+        }
+        pub fn slice(self: *const Self) []const u8 {
+            return self.b[0..self.n];
+        }
+    };
+}
+
+pub const Watch = struct {
+    // The body path the value is read at: "data.items[0].amount" ("" is the whole body).
+    path: Text(PATH_MAX) = .{},
+    // A sibling "currency" the value was sent with ("IDR"), shown beside it.
+    unit: Text(UNIT_MAX) = .{},
+    entries: [MAX_ENTRIES]Entry = undefined,
+    count: u16 = 0,
+
+    // The oldest goes once the history is full.
+    pub fn record(w: *Watch, e: Entry) void {
+        if (w.count == MAX_ENTRIES) {
+            std.mem.copyForwards(Entry, w.entries[0 .. MAX_ENTRIES - 1], w.entries[1..]);
+            w.count -= 1;
+        }
+        std.debug.assert(w.count < MAX_ENTRIES);
+        w.entries[w.count] = e;
+        w.count += 1;
+    }
+
+    pub fn history(w: *const Watch) []const Entry {
+        return w.entries[0..w.count];
+    }
+};
+
+pub const Added = enum { added, exists, full };
+
+// One request's watches, with its own switches: watching off (nothing is recorded and
+// nothing shows), the line hidden, and the cards open.
+pub const Set = struct {
+    ws: Text(ID_MAX) = .{},
+    rid: Text(ID_MAX) = .{},
+    loaded: bool = false,
+    off: bool = false,
+    hidden: bool = false,
+    cards: bool = false,
+    watches: [MAX_WATCHES]Watch = undefined,
+    count: u8 = 0,
+
+    pub fn reset(s: *Set, ws: []const u8, rid: []const u8) void {
+        s.* = .{};
+        s.ws.set(ws);
+        s.rid.set(rid);
+        s.loaded = true;
+    }
+
+    pub fn is(s: *const Set, ws: []const u8, rid: []const u8) bool {
+        if (!s.loaded) return false;
+        return std.mem.eql(u8, s.ws.slice(), ws) and std.mem.eql(u8, s.rid.slice(), rid);
+    }
+
+    pub fn find(s: *const Set, path: []const u8) ?usize {
+        for (s.watches[0..s.count], 0..) |*w, i| {
+            if (std.mem.eql(u8, w.path.slice(), path)) return i;
+        }
+        return null;
+    }
+
+    pub fn add(s: *Set, path: []const u8) Added {
+        if (path.len > PATH_MAX) return .full;
+        if (s.find(path) != null) return .exists;
+        if (s.count == MAX_WATCHES) return .full;
+        s.watches[s.count] = .{};
+        s.watches[s.count].path.set(path);
+        s.count += 1;
+        std.debug.assert(s.find(path) == s.count - 1);
+        return .added;
+    }
+
+    pub fn remove(s: *Set, i: usize) void {
+        std.debug.assert(i < s.count);
+        var j = i;
+        while (j + 1 < s.count) : (j += 1) s.watches[j] = s.watches[j + 1];
+        s.count -= 1;
+    }
+
+    pub fn active(s: *const Set) []const Watch {
+        return s.watches[0..s.count];
+    }
+};
+
+// What one send in a watch's history says next to the send before it.
+pub const Step = struct {
+    entry: *const Entry,
+    first: bool,
+    same: bool,
+    number: ?Decimal,
+    change: ?Decimal, // both sends numeric
+    gap_ms: ?i64,
+    per_minute: ?Decimal,
+};
+
+pub const MIN_RATE_GAP_MS = 1000;
+
+pub fn step(w: *const Watch, i: usize) Step {
+    std.debug.assert(i < w.count);
+    const e = &w.entries[i];
+    const number = decimal.parse(e.value());
+    var s: Step = .{
+        .entry = e,
+        .first = i == 0,
+        .same = false,
+        .number = number,
+        .change = null,
+        .gap_ms = null,
+        .per_minute = null,
+    };
+    if (i == 0) return s;
+    const before = &w.entries[i - 1];
+    s.same = before.hash == e.hash;
+    s.gap_ms = e.at_ms - before.at_ms;
+    const was = decimal.parse(before.value()) orelse return s;
+    const now = number orelse return s;
+    s.change = decimal.sub(now, was);
+    // Two sends under a second apart say nothing per minute but noise.
+    if (s.gap_ms.? < MIN_RATE_GAP_MS) return s;
+    if (s.change) |c| s.per_minute = decimal.per_minute(c, s.gap_ms.?);
+    return s;
+}
+
+// The newest send and what it says over the whole kept history.
+pub const Summary = struct {
+    last: Step,
+    sends: u16,
+    since_first: ?Decimal,
+    never_changed: bool,
+};
+
+pub fn summary(w: *const Watch) ?Summary {
+    if (w.count == 0) return null;
+    const last = step(w, w.count - 1);
+    const first = &w.entries[0];
+    var never = true;
+    for (w.history()) |*e| never = never and e.hash == first.hash;
+    var since: ?Decimal = null;
+    if (w.count > 1) if (last.number) |now| if (decimal.parse(first.value())) |was| {
+        since = decimal.sub(now, was);
+    };
+    std.debug.assert(last.entry == &w.entries[w.count - 1]);
+    return .{ .last = last, .sends = w.count, .since_first = since, .never_changed = never };
+}
+
+const testing = std.testing;
+
+test "the history keeps its newest 200 sends and drops the oldest" {
+    const w = try testing.allocator.create(Watch);
+    defer testing.allocator.destroy(w);
+    w.* = .{};
+    var buf: [16]u8 = undefined;
+    for (0..MAX_ENTRIES + 25) |i| {
+        const v = try std.fmt.bufPrint(&buf, "{d}", .{i});
+        w.record(Entry.of(@intCast(i * 1000), v));
+    }
+    try testing.expectEqual(@as(u16, MAX_ENTRIES), w.count);
+    try testing.expectEqualStrings("25", w.entries[0].value());
+    try testing.expectEqualStrings("224", w.entries[MAX_ENTRIES - 1].value());
+    try testing.expectEqual(@as(i64, 25_000), w.entries[0].at_ms);
+}
+
+test "a request watches at most 8 values, each once" {
+    const s = try testing.allocator.create(Set);
+    defer testing.allocator.destroy(s);
+    s.reset("ws", "r1");
+    var buf: [16]u8 = undefined;
+    for (0..MAX_WATCHES) |i| {
+        const p = try std.fmt.bufPrint(&buf, "a[{d}]", .{i});
+        try testing.expectEqual(Added.added, s.add(p));
+    }
+    try testing.expectEqual(Added.exists, s.add("a[3]"));
+    try testing.expectEqual(Added.full, s.add("b"));
+    s.remove(0);
+    try testing.expectEqual(@as(u8, MAX_WATCHES - 1), s.count);
+    try testing.expectEqualStrings("a[1]", s.watches[0].path.slice());
+    try testing.expectEqual(Added.added, s.add("b"));
+}
+
+test "each send reads against the one before: change, gap and per minute" {
+    const w = try testing.allocator.create(Watch);
+    defer testing.allocator.destroy(w);
+    w.* = .{};
+    w.record(Entry.of(0, "139970142401.00"));
+    w.record(Entry.of(60_000, "139970442401.00"));
+    w.record(Entry.of(240_000, "139969242401.00"));
+    w.record(Entry.of(360_000, "139968742401.00"));
+    var buf: [96]u8 = undefined;
+    const first = step(w, 0);
+    try testing.expect(first.first);
+    try testing.expect(first.change == null);
+    const up = step(w, 1);
+    try testing.expectEqualStrings("+300,000.00", decimal.format(&buf, up.change.?, true));
+    try testing.expectEqual(@as(?i64, 60_000), up.gap_ms);
+    try testing.expectEqualStrings("+300,000.00", decimal.format(&buf, up.per_minute.?, true));
+    const down = step(w, 2);
+    try testing.expectEqualStrings("-400,000.00", decimal.format(&buf, down.per_minute.?, true));
+    const sum = summary(w).?;
+    try testing.expectEqual(@as(u16, 4), sum.sends);
+    try testing.expectEqualStrings("-500,000.00", decimal.format(&buf, sum.last.change.?, true));
+    const pm = decimal.format(&buf, sum.last.per_minute.?, true);
+    try testing.expectEqualStrings("-250,000.00", pm);
+    try testing.expectEqualStrings("-1,400,000.00", decimal.format(&buf, sum.since_first.?, true));
+    try testing.expect(!sum.never_changed);
+}
+
+test "sends under a second apart have a change but no rate" {
+    const w = try testing.allocator.create(Watch);
+    defer testing.allocator.destroy(w);
+    w.* = .{};
+    w.record(Entry.of(10_000, "5.00"));
+    w.record(Entry.of(10_400, "4.00"));
+    const st = step(w, 1);
+    try testing.expect(st.change != null);
+    try testing.expect(st.per_minute == null);
+}
+
+test "a value that isn't a number says only whether it changed" {
+    const w = try testing.allocator.create(Watch);
+    defer testing.allocator.destroy(w);
+    w.* = .{};
+    w.record(Entry.of(0, "active"));
+    w.record(Entry.of(1000, "active"));
+    try testing.expect(step(w, 1).same);
+    try testing.expect(step(w, 1).change == null);
+    try testing.expect(summary(w).?.never_changed);
+    w.record(Entry.of(2000, "frozen"));
+    try testing.expect(!step(w, 2).same);
+    try testing.expect(summary(w).?.since_first == null);
+    // A long value is cut for showing, but a change past the cut still counts.
+    var long_a: [VALUE_MAX + 8]u8 = undefined;
+    @memset(&long_a, 'a');
+    var long_b = long_a;
+    long_b[VALUE_MAX + 7] = 'b';
+    const ea = Entry.of(0, &long_a);
+    const eb = Entry.of(0, &long_b);
+    try testing.expectEqualStrings(ea.value(), eb.value());
+    try testing.expect(ea.hash != eb.hash);
+}
+
+test "a cut never splits a character" {
+    const s = "ab\xc3\xa9"; // "abé"
+    try testing.expectEqualStrings("ab", utf8_cut(s, 3));
+    try testing.expectEqualStrings(s, utf8_cut(s, 4));
+}

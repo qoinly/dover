@@ -76,6 +76,11 @@ test {
     _ = @import("store/history_store.zig");
     _ = @import("store/response_store.zig");
     _ = @import("modules/response/kept.zig");
+    _ = @import("modules/response/decimal.zig");
+    _ = @import("modules/response/watch_set.zig");
+    _ = @import("modules/response/watch_file.zig");
+    _ = @import("modules/response/watch.zig");
+    _ = @import("modules/response/watch_view.zig");
     _ = @import("history.zig");
     _ = @import("history_stats.zig");
     _ = @import("modules/history/filter.zig");

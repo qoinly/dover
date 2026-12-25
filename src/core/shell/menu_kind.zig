@@ -20,6 +20,7 @@ pub const OpenMenu = union(enum) {
     resp_actions, // the response ... actions menu
     resp_pick: usize, // touch: what to do with the response value at this byte offset
     resp_header: usize, // touch: what to do with the response header at this index
+    watch_card: usize, // a watched value's card menu (History, Reset, Stop Watching)
     last_response, // iOS: the held last-response button's menu (open, its checks, copy)
     code_lang, // the code-snippet modal's language picker
     collections_add, // the COLLECTIONS "+" add menu

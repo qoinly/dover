@@ -19,6 +19,7 @@ const client_certs_store = @import("../store/client_certs_store.zig");
 const history_store = @import("../store/history_store.zig");
 const response_store = @import("../store/response_store.zig");
 const kept = @import("../modules/response/kept.zig");
+const watch = @import("../modules/response/watch.zig");
 const history = @import("../history.zig");
 const client_cert = @import("http/client_cert.zig");
 const sse = @import("sse.zig");
@@ -1216,6 +1217,7 @@ pub fn poll(app: *App) void {
             // send whose assertions failed is kept as failed. A tab closed mid-send ran none.
             record_history(app, s, status, net_ms, if (landed) rec.tests else &.{});
             if (landed) kept.landed(app, s.ws(), s.rid(), rec); // with its checks, as the tab shows it
+            if (landed) watch.landed(app, s.ws(), s.rid(), rec);
         } else if (s.arena) |ar| {
             ar.deinit();
             app.sys.gpa.destroy(ar);

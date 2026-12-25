@@ -23,6 +23,9 @@ const codegen = @import("../../modules/codegen/codegen.zig");
 const assert_eval = @import("../../net/assert_eval.zig");
 const body_type = @import("../../modules/response/body_type.zig");
 const body_view = @import("../../modules/response/body_view.zig");
+const watch = @import("../../modules/response/watch.zig");
+const watch_view = @import("../../modules/response/watch_view.zig");
+const watch_history = @import("../../modules/response/watch_history.zig");
 const headers_view = @import("../../modules/response/headers_view.zig");
 const import_dialog = @import("../../modules/collections/import_dialog.zig");
 const import_values = @import("../../modules/collections/import_values.zig");
@@ -97,6 +100,7 @@ fn chain(f: *Frame, app: *App) ?*Node {
     if (save_request_dialog.view(f, app)) |n| return n;
     if (save_example_dialog.view(f, app)) |n| return n;
     if (share_image.view(f, app)) |n| return n;
+    if (watch_history.view(f, app)) |n| return n;
     if (import_values.view(f, app)) |n| return n; // above the import dialog that led to it
     if (import_dialog.view(f, app)) |n| return n;
     if (export_dialog.view(f, app)) |n| return n;
@@ -177,6 +181,15 @@ fn menu_view(f: *Frame, app: *App) ?*Node {
             pull_down(f, app, app.resp_pick_rect, resp_pick_items())
         else
             action_sheet(f, app, "Value", null, resp_pick_items()),
+        // A watched value's card: its ... button.
+        .watch_card => |i| if (i >= watch_view.card_rects.len)
+            null
+        else if (is_cupertino)
+            pull_down(f, app, watch_view.card_rects[i], watch_card_items())
+        else if (is_touch)
+            action_sheet(f, app, "Watched Value", null, watch_card_items())
+        else
+            menu(f, app, &watch_view.card_rects[i], watch_card_items()),
         // Touch: the Code page's language row, as the method pill's picker.
         .code_lang => if (is_cupertino)
             pull_down(f, app, app.code_snippet.lang_rect, code_lang_items(f, app))
@@ -238,6 +251,16 @@ fn resp_pick_items() []const MenuEntry {
     return &items;
 }
 
+fn watch_card_items() []const MenuEntry {
+    const items = comptime [_]MenuEntry{
+        .{ .id = "watch-history", .label = "History", .icon = .clock },
+        .{ .id = "watch-reset", .label = "Reset", .icon = .arrow_clockwise },
+        .{ .kind = .separator },
+        .{ .id = "watch-stop", .label = "Stop Watching", .icon = .eye_slash, .destructive = true },
+    };
+    return &items;
+}
+
 // The response ... menu: save as example / copy / share as image /
 // (divider) / clear. Save is disabled unless there's a live response on a saved request.
 fn resp_actions_items(f: *Frame, app: *App) []const MenuEntry {
@@ -249,8 +272,27 @@ fn resp_actions_items(f: *Frame, app: *App) []const MenuEntry {
     items.append(f.arena, .{ .kind = .item, .id = "resp-copy", .label = "Copy response", .icon = .copy }) catch {};
     items.append(f.arena, .{ .kind = .item, .id = "resp-share", .label = "Share as image", .icon = .image }) catch {};
     items.append(f.arena, .{ .kind = .separator }) catch {};
+    if (is_touch) watch_actions(f, app, &items);
     items.append(f.arena, .{ .kind = .item, .id = "resp-clear", .label = "Clear response", .icon = .trash }) catch {};
     return items.toOwnedSlice(f.arena) catch &.{};
+}
+
+// A phone has no response bar for the Watch switch and the eye: they sit in this menu.
+fn watch_actions(f: *Frame, app: *App, items: *std.ArrayList(MenuEntry)) void {
+    std.debug.assert(is_touch);
+    const s = watch.active(app) orelse return;
+    if (s.count == 0) return;
+    if (s.hidden and !s.off) items.append(f.arena, .{
+        .id = "resp-watch-show",
+        .label = "Show Watched Values",
+        .icon = .eye,
+    }) catch {};
+    items.append(f.arena, .{
+        .id = "resp-watch-toggle",
+        .label = if (s.off) "Watch Values" else "Stop Watching Values",
+        .icon = if (s.off) .eye else .eye_slash,
+    }) catch {};
+    items.append(f.arena, .{ .kind = .separator }) catch {};
 }
 
 fn menu(f: *Frame, app: *App, rect: *[4]f32, items: []const MenuEntry) *Node {
@@ -405,6 +447,14 @@ fn on_select(app: *App, id: []const u8) void {
         return;
     }
 
+    if (which == .watch_card) {
+        const i = which.watch_card;
+        if (std.mem.eql(u8, id, "watch-history")) return watch_history.open(app, i);
+        if (std.mem.eql(u8, id, "watch-reset")) return watch.reset(app, i);
+        if (std.mem.eql(u8, id, "watch-stop")) return watch.stop(app, i);
+        return;
+    }
+
     if (which == .last_response) {
         if (last_response_pick) |pick| pick(app, id);
         return;
@@ -421,6 +471,8 @@ fn on_select(app: *App, id: []const u8) void {
             return;
         }
         if (std.mem.eql(u8, id, "resp-share")) return share_image.open(app);
+        if (std.mem.eql(u8, id, "resp-watch-show")) return watch.show(app);
+        if (std.mem.eql(u8, id, "resp-watch-toggle")) return watch.toggle_request(app);
         if (std.mem.eql(u8, id, "resp-clear")) {
             return kept.clear_active(app);
         }
@@ -602,6 +654,10 @@ pub fn open_resp_header(app: *App, index: usize) void {
 
 pub fn open_resp_pick(app: *App, offset: usize) void {
     open(app, .{ .resp_pick = offset });
+}
+
+pub fn open_watch_card(app: *App, index: usize) void {
+    open(app, .{ .watch_card = index });
 }
 
 pub fn open_resp_actions(app: *App) void {

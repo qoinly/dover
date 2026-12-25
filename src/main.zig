@@ -26,6 +26,7 @@ const history_store = @import("store/history_store.zig");
 const parked = @import("modules/tabs/parked.zig");
 const response_store = @import("store/response_store.zig");
 const kept_responses = @import("modules/response/kept.zig");
+const watch = @import("modules/response/watch.zig");
 const Store = @import("store/Store.zig");
 const VarStore = @import("store/VarStore.zig");
 const vars_recovery = @import("store/vars_recovery.zig");
@@ -174,6 +175,7 @@ pub fn setup(sys: Sys, state: *App, s: *Session) void {
     for (seed.initial_expanded) |id| state.collections.toggle(id);
     response_store.init_wiping(sys.gpa); // before any send's worker asks for it
     kept_responses.init(sys);
+    watch.init(sys);
 
     // Register custom themes (drop-in .zon under <config>/themes/) before settings load, so a
     // persisted custom theme_id canonicalizes to it instead of falling back to the default.
@@ -194,6 +196,7 @@ pub fn setup(sys: Sys, state: *App, s: *Session) void {
     state.settings.ssl_verify = saved.ssl_verify;
     state.settings.send_cookies = saved.send_cookies;
     state.settings.keep_responses = saved.keep_responses;
+    state.settings.watch_values = saved.watch_values;
     state.settings.scripts_enabled = saved.scripts_enabled;
     state.settings.scripts_timeout_ms = saved.scripts_timeout_ms;
     state.settings.scripts_halt_on_error = saved.scripts_halt_on_error;

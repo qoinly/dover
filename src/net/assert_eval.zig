@@ -113,7 +113,7 @@ fn from_json(v: std.json.Value) Val {
 }
 
 // Walk a dotted path with optional [n] array indices, e.g. `items[0].name`.
-fn navigate(root: std.json.Value, path: []const u8) ?std.json.Value {
+pub fn navigate(root: std.json.Value, path: []const u8) ?std.json.Value {
     var cur = root;
     var it = std.mem.tokenizeScalar(u8, path, '.');
     while (it.next()) |seg| {
