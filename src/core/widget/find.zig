@@ -7,6 +7,7 @@ const Node = zigui.Node;
 const App = @import("../../app.zig").App;
 const Editors = @import("../../modules/request/Editors.zig");
 const net_send = @import("../../net/send.zig");
+const response_panel = @import("../../modules/response/response_panel.zig");
 const url_bar = @import("../../modules/request/url_bar.zig");
 const kv_editor = @import("kv_editor.zig");
 const var_complete = @import("../../modules/request/var_complete.zig");
@@ -110,7 +111,11 @@ fn visible_target(app: *App) Target {
         .assert => .none, // the Assert table has no searchable text editor
     };
     if (app.request_section == .body and (app.editors.body_kind == .json or app.editors.body_kind == .raw)) return .body;
-    if (has_response(app) and app.response_section == .body) return .resp;
+    if (has_response(app) and app.response_section == .body) {
+        // An image (or a failed send's note) has no text, so no bar to search it with.
+        const resp = app.open_tabs[app.active_tab].response.?;
+        return if (response_panel.body_searchable(app, resp)) .resp else .none;
+    }
     return .none;
 }
 
