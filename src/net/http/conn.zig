@@ -263,7 +263,9 @@ const android_dns = if (builtin.abi == .android) struct {
     extern fn getaddrinfo(node: [*:0]const u8, service: ?[*:0]const u8, hints: ?*const AddrInfo, res: *?*AddrInfo) c_int;
     extern fn freeaddrinfo(res: ?*AddrInfo) void;
 
-    fn resolve(host: []const u8, port: u16) !net.IpAddress {
+    // Every address the system gives, in its order, so the connect race can move past one a
+    // network drops (a CDN host has several, and some networks block one of them).
+    fn resolve(host: []const u8, port: u16, out: []net.IpAddress) !usize {
         var hostz: [256]u8 = undefined;
         if (host.len >= hostz.len) return error.UnknownHostName;
         @memcpy(hostz[0..host.len], host);
@@ -274,19 +276,32 @@ const android_dns = if (builtin.abi == .android) struct {
         var res: ?*AddrInfo = null;
         if (getaddrinfo(@ptrCast(&hostz), null, &hints, &res) != 0) return error.NameServerFailure;
         defer freeaddrinfo(res);
+        var n: usize = 0;
         var it = res;
         while (it) |ai| : (it = ai.next) {
             const sa = ai.addr orelse continue;
-            const p: [*]const u8 = @ptrCast(sa);
-            if (ai.family == 2) { // AF_INET: sockaddr_in, addr [4]u8 at offset 4
-                return .{ .ip4 = .{ .bytes = p[4..8].*, .port = port } };
-            } else if (ai.family == 10) { // AF_INET6: sockaddr_in6, addr [16]u8 at offset 8
-                return .{ .ip6 = .{ .port = port, .bytes = p[8..24].* } };
-            }
+            if (sockaddr_ip(ai.family, @ptrCast(sa), port)) |ip| n = add_unique(out, n, ip);
         }
-        return error.UnknownHostName;
+        if (n == 0) return error.UnknownHostName;
+        return n;
     }
 } else struct {};
+
+// The address in a bionic sockaddr of `family`, or null for any other family.
+fn sockaddr_ip(family: c_int, p: [*]const u8, port: u16) ?net.IpAddress {
+    if (family == 2) return .{ .ip4 = .{ .bytes = p[4..8].*, .port = port } }; // sockaddr_in: addr at 4
+    if (family == 10) return .{ .ip6 = .{ .port = port, .bytes = p[8..24].* } }; // sockaddr_in6: addr at 8
+    return null;
+}
+
+// Appends `ip` to out[0..n] unless it is there already or out is full; the new length.
+fn add_unique(out: []net.IpAddress, n: usize, ip: net.IpAddress) usize {
+    std.debug.assert(n <= out.len);
+    if (n == out.len) return n;
+    for (out[0..n]) |have| if (have.eql(&ip)) return n;
+    out[n] = ip;
+    return n + 1;
+}
 
 // What a name lookup and a connect give: the stream and how long each phase took.
 const Reached = struct { stream: net.Stream, dns_ns: u64, tcp_ns: u64 };
@@ -299,9 +314,8 @@ fn reach(io: std.Io, host: []const u8, port: u16) anyerror!Reached {
     var addrs: [ADDR_MAX]net.IpAddress = undefined;
     var n: u32 = 0;
     if (builtin.abi == .android) {
-        if (android_dns.resolve(host, port)) |a| {
-            addrs[0] = a;
-            n = 1;
+        if (android_dns.resolve(host, port, &addrs)) |got| {
+            n = @intCast(got);
         } else |_| {}
     } else {
         const hn = try net.HostName.init(host);
@@ -880,4 +894,40 @@ test "a connect moves on from an address that never answers or is refused, and a
     const c = try race(io, &.{ silent, up }, connect_staged);
     c.close(io);
     try testing.expect(now_ns(io) - t0 < STAGGER_NS);
+}
+
+test "every address a bionic lookup gives is kept in order, a repeat once, so the race can move past a blocked one" {
+    // sockaddr_in: family(2) port(2) addr(4); sockaddr_in6: family(2) port(2) flow(4) addr(16).
+    var in4a: [16]u8 = @splat(0);
+    in4a[4..8].* = .{ 104, 21, 64, 213 };
+    var in4b: [16]u8 = @splat(0);
+    in4b[4..8].* = .{ 172, 67, 136, 174 };
+    var in6: [28]u8 = @splat(0);
+    in6[8..24].* = .{ 0x26, 0x06, 0x47, 0, 0x30, 0x30, 0, 0, 0, 0, 0, 0, 0xac, 0x43, 0x88, 0xae };
+    const unix: [16]u8 = @splat(0);
+
+    var out: [ADDR_MAX]net.IpAddress = undefined;
+    var n: usize = 0;
+    for ([_]struct { fam: c_int, p: [*]const u8 }{
+        .{ .fam = 2, .p = &in4a },
+        .{ .fam = 1, .p = &unix }, // AF_UNIX: not an address to dial
+        .{ .fam = 2, .p = &in4b },
+        .{ .fam = 2, .p = &in4a }, // the same address again
+        .{ .fam = 10, .p = &in6 },
+    }) |e| {
+        if (sockaddr_ip(e.fam, e.p, 443)) |ip| n = add_unique(&out, n, ip);
+    }
+    try std.testing.expectEqual(@as(usize, 3), n);
+    try std.testing.expectEqualSlices(u8, &.{ 104, 21, 64, 213 }, &out[0].ip4.bytes);
+    try std.testing.expectEqualSlices(u8, &.{ 172, 67, 136, 174 }, &out[1].ip4.bytes);
+    try std.testing.expectEqual(@as(u16, 443), out[2].getPort());
+    try std.testing.expect(out[2] == .ip6);
+}
+
+test "a full address list takes no more" {
+    var out: [2]net.IpAddress = undefined;
+    var n: usize = 0;
+    for (0..4) |i| n = add_unique(&out, n, .{ .ip4 = .{ .bytes = .{ 10, 0, 0, @intCast(i) }, .port = 80 } });
+    try std.testing.expectEqual(@as(usize, 2), n);
+    try std.testing.expectEqual(@as(u8, 1), out[1].ip4.bytes[3]);
 }
