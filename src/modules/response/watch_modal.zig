@@ -424,3 +424,26 @@ test "the full panel lays out the list and the chosen value inside its size" {
     try testing.expectEqual(@as(usize, 5), rows);
     try testing.expectEqual(@as(usize, 6), sparks); // a line per row and the chosen one's chart
 }
+
+test "a list row's value and unit stay inside the narrowest row" {
+    const w = try testing.allocator.create(Watch);
+    defer testing.allocator.destroy(w);
+    w.* = .{};
+    w.unit.set("IDR");
+    var e = watch_set.Entry.of(0, "139968742401.00");
+    e.number = true;
+    w.record(e);
+    const inner: f32 = 150;
+    const row_w = inner + 2 * ROW_PAD;
+    var l = zigui.testing.Layout.init(testing.allocator, row_w, 200);
+    defer l.deinit();
+    l.begin(null);
+    try l.layout(zigui.col(.{ .width = row_w }, &.{list_row(l.fc.arena, l.fc.theme, w, 0, false, 0, row_w)}));
+    var unit_shown = false;
+    for (l.rects.items) |r| {
+        if (r.text.len == 0) continue;
+        unit_shown = unit_shown or std.mem.eql(u8, r.text, "IDR");
+        try testing.expect(r.x + r.w <= row_w - ROW_PAD + 0.5);
+    }
+    try testing.expect(unit_shown);
+}

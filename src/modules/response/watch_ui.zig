@@ -256,13 +256,28 @@ pub fn text_width(chars: usize, size: f32) f32 {
     return n * MONO_ADVANCE * size;
 }
 
-// "Per minute", "Since first", "Sends": the figures one row shows under the chart.
-pub const Figures = struct { per_minute: []const u8, since: []const u8, sends: []const u8 };
+// "Per minute", "Since first", "Sends": the figures one row shows under the chart. The first
+// two labels name the unit, "Per minute (\u{b0}C)", when the watch has one.
+pub const Figures = struct {
+    per_minute: []const u8,
+    since: []const u8,
+    sends: []const u8,
+    per_minute_label: []const u8 = "Per minute",
+    since_label: []const u8 = "Since first",
+};
 
 pub fn figures_of(a: std.mem.Allocator, w: *const Watch) Figures {
-    const su = watch_set.summary(w) orelse return .{ .per_minute = "", .since = "", .sends = "0" };
+    var fig: Figures = .{ .per_minute = "", .since = "", .sends = "0" };
+    if (w.unit.n > 0) {
+        const u = w.unit.slice();
+        fig.per_minute_label = std.fmt.allocPrint(a, "Per minute ({s})", .{u}) catch fig.per_minute_label;
+        fig.since_label = std.fmt.allocPrint(a, "Since first ({s})", .{u}) catch fig.since_label;
+    }
+    const su = watch_set.summary(w) orelse return fig;
     const dash = "\u{2014}";
     return .{
+        .per_minute_label = fig.per_minute_label,
+        .since_label = fig.since_label,
         .per_minute = if (su.last.per_minute) |p| watch_text.signed(a, p) else dash,
         .since = if (su.since_first) |d| watch_text.signed(a, d) else dash,
         .sends = std.fmt.allocPrint(a, "{d}", .{w.count}) catch "",
@@ -278,25 +293,40 @@ pub fn figures_row(a: std.mem.Allocator, t: *const Theme, fig: Figures, width: f
     const gap: f32 = 16;
     const col = @max(40, (width - 2 * gap) / 3);
     const pm = sign_color(t, fig.per_minute);
-    const widest = @max(fig.per_minute.len, fig.since.len, fig.sends.len);
-    if (text_width(widest, VALUE_FLOOR) > col) {
+    if (figures_need(fig) > col) {
+        // Room for the longest label, and a gap.
+        const label_room = @max(label_width(fig.per_minute_label), label_width(fig.since_label)) + 8;
         return zigui.col(.{ .gap = .{ .px = 6 }, .width = width, .name = "watch-figures" }, &.{
-            figure_line(t, "Per minute", fig.per_minute, pm, width),
-            figure_line(t, "Since first", fig.since, sign_color(t, fig.since), width),
-            figure_line(t, "Sends", fig.sends, null, width),
+            figure_line(t, fig.per_minute_label, fig.per_minute, pm, width, label_room),
+            figure_line(t, fig.since_label, fig.since, sign_color(t, fig.since), width, label_room),
+            figure_line(t, "Sends", fig.sends, null, width, label_room),
         });
     }
     return zigui.row(.{ .gap = .{ .px = gap }, .name = "watch-figures" }, &.{
         zigui.row(.{ .grow = 1, .basis = 0, .min_width = 0, .justify = .flex_start }, &.{
-            figure(a, t, "Per minute", fig.per_minute, pm, col),
+            figure(a, t, fig.per_minute_label, fig.per_minute, pm, col),
         }),
         zigui.row(.{ .grow = 1, .basis = 0, .min_width = 0, .justify = .center }, &.{
-            figure(a, t, "Since first", fig.since, sign_color(t, fig.since), col),
+            figure(a, t, fig.since_label, fig.since, sign_color(t, fig.since), col),
         }),
         zigui.row(.{ .grow = 1, .basis = 0, .min_width = 0, .justify = .flex_end }, &.{
             figure(a, t, "Sends", fig.sends, null, col),
         }),
     });
+}
+
+const LABEL_SIZE: f32 = 11;
+
+// About how wide a figure's label draws.
+fn label_width(label: []const u8) f32 {
+    return text_width(std.unicode.utf8CountCodepoints(label) catch label.len, LABEL_SIZE);
+}
+
+// The widest a figure's block gets: its label, or its value at the floor size.
+fn figures_need(fig: Figures) f32 {
+    const value = @max(fig.per_minute.len, fig.since.len, fig.sends.len);
+    const label = @max(label_width(fig.per_minute_label), label_width(fig.since_label));
+    return @max(text_width(value, VALUE_FLOOR), label);
 }
 
 fn figure(
@@ -315,7 +345,7 @@ fn figure(
         .cross = .flex_end,
         .name = "watch-figure",
     }, &.{
-        zigui.text(label, .{ .size = 11, .color = t.muted_foreground }),
+        zigui.text(label, .{ .size = LABEL_SIZE, .color = t.muted_foreground }),
         zigui.text(value, .{
             .size = fit_size(value.len, col, 14),
             .weight = .semi_bold,
@@ -326,11 +356,17 @@ fn figure(
 }
 
 // One stacked figure: its label on the left, its value right-aligned, across the whole width.
-fn figure_line(t: *const Theme, label: []const u8, value: []const u8, color: ?zigui.Rgba, width: f32) *Node {
+fn figure_line(
+    t: *const Theme,
+    label: []const u8,
+    value: []const u8,
+    color: ?zigui.Rgba,
+    width: f32,
+    label_room: f32,
+) *Node {
     std.debug.assert(label.len > 0);
-    const label_room: f32 = 80; // "Since first" at 11 pt, and a gap
     return zigui.row(.{ .width = width, .cross = .center, .gap = .{ .px = 8 }, .name = "watch-figure" }, &.{
-        zigui.text(label, .{ .size = 11, .color = t.muted_foreground }),
+        zigui.text(label, .{ .size = LABEL_SIZE, .color = t.muted_foreground }),
         zigui.row(.{ .grow = 1, .min_width = 0, .justify = .flex_end }, &.{zigui.text(value, .{
             .size = fit_size(value.len, @max(width - label_room, 1), 14),
             .weight = .semi_bold,
@@ -453,4 +489,37 @@ test "a value and its unit fit their room together, down to the floor size" {
     }
     try testing.expectEqual(@as(f32, 0), unit_room(null));
     try testing.expect(unit_room("\u{b0}C") < unit_room("kWh")); // characters, not bytes
+}
+
+test "the rate and since-first labels name the unit, and long labels stack the figures" {
+    const w = try testing.allocator.create(Watch);
+    defer testing.allocator.destroy(w);
+    w.* = .{};
+    w.record(watch_set.Entry.of(0, "21.5"));
+    w.record(watch_set.Entry.of(60_000, "21.1"));
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqualStrings("Per minute", figures_of(a, w).per_minute_label);
+    w.unit.set("kilowatthour");
+    const fig = figures_of(a, w);
+    try testing.expectEqualStrings("Per minute (kilowatthour)", fig.per_minute_label);
+    try testing.expectEqualStrings("Since first (kilowatthour)", fig.since_label);
+    // Short values, but labels too long for a third of a phone's row: they stack.
+    const width: f32 = 320;
+    var l = zigui.testing.Layout.init(testing.allocator, width, 200);
+    defer l.deinit();
+    l.begin(null);
+    try l.layout(figures_row(l.fc.arena, l.fc.theme, fig, width));
+    for (l.rects.items) |r| {
+        if (r.text.len == 0) continue;
+        try testing.expect(r.x >= -0.5 and r.x + r.w <= width + 0.5);
+    }
+    var lines: usize = 0;
+    for (l.rects.items) |r| {
+        if (!std.mem.eql(u8, r.name, "watch-figure")) continue;
+        lines += 1;
+        try testing.expectApproxEqAbs(width, r.w, 0.5); // a full-width line each, not a third
+    }
+    try testing.expectEqual(@as(usize, 3), lines);
 }

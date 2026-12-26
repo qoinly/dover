@@ -311,12 +311,7 @@ fn unit_entries(f: *Frame, app: *App, pick: body_view.Picked, items: *std.ArrayL
         if (is_touch) {
             items.append(f.arena, .{ .id = PICK_UNIT_MORE, .label = "Use as Unit\u{2026}", .icon = .pin }) catch {};
         } else {
-            items.append(f.arena, .{
-                .kind = .submenu,
-                .label = "Use as Unit For",
-                .icon = .pin,
-                .children = unit_targets(f, app, all),
-            }) catch {};
+            items.append(f.arena, unit_submenu(unit_targets(f, app, all))) catch {};
         }
     }
     for (all) |u| if (u.kind == .clear) {
@@ -328,6 +323,28 @@ fn unit_entries(f: *Frame, app: *App, pick: body_view.Picked, items: *std.ArrayL
             .icon = .close_circle,
         }) catch {};
     };
+}
+
+// A submenu opens when its id is the menu's open path, which starts as "": an empty id would
+// fly out as the menu opens.
+const PICK_UNIT_FOR = "pick-unit-for";
+
+fn unit_submenu(children: []const MenuEntry) MenuEntry {
+    return .{
+        .kind = .submenu,
+        .id = PICK_UNIT_FOR,
+        .label = "Use as Unit For",
+        .icon = .pin,
+        .children = children,
+    };
+}
+
+test "the Use as Unit For submenu starts closed" {
+    const kids = [_]MenuEntry{.{ .id = "pick-unit-use:0", .label = "humidity" }};
+    const e = unit_submenu(&kids);
+    const fresh: zigui.MenuState = .{};
+    for (fresh.open_path) |p| try std.testing.expect(!std.mem.eql(u8, p, e.id));
+    try std.testing.expect(e.id.len > 0);
 }
 
 // The watches a picked value can be the unit of, by the names their chips show.

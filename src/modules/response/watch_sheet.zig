@@ -316,7 +316,12 @@ fn history(a: std.mem.Allocator, t: *const Theme, w: *const Watch, day: i64, wid
         // gets the row's width less the badge, and is sized to fit it, never cut.
         const badge_w = @as(f32, @floatFromInt(watch_text.mark_of(a, st).text.len)) * 7.5 + 40;
         const room = width - 32 - 28 - 10 - badge_w;
-        const size = watch_ui.fit_size(r.value.len, @max(room, 80), 15);
+        const unit = watch_ui.unit_for(w, st);
+        const size = watch_ui.fit_with_unit(r.value.len, unit, @max(room, 80), 15);
+        const value = if (r.value_muted) zigui.text(r.value, .{
+            .size = 14,
+            .color = t.muted_foreground,
+        }) else watch_ui.value_with_unit(a, st.entry, size, unit);
         rows.append(a, zigui.row(.{
             .cross = .center,
             .gap = .{ .px = 10 },
@@ -324,23 +329,14 @@ fn history(a: std.mem.Allocator, t: *const Theme, w: *const Watch, day: i64, wid
             .name = "watch-sheet-history",
         }, &.{
             zigui.col(.{ .grow = 1, .min_width = 0, .gap = .{ .px = 2 } }, &.{
-                zigui.text(r.value, .{
-                    .size = if (r.value_muted) 14 else size,
-                    .color = if (r.value_muted) t.muted_foreground else t.foreground,
-                    .font_family = if (r.value_muted) "" else MONO,
-                }),
+                value,
                 zigui.text(r.sent, .{ .size = 12, .color = t.muted_foreground }),
             }),
             watch_ui.badge(a, t, if (st.first) null else st, 11),
         })) catch {};
     }
     // first: the detail's own gap spaces it, the same as every block above.
-    // A phone's list has no columns: the unit goes in its header, as in the table's.
-    const header = if (w.unit.n > 0)
-        std.fmt.allocPrint(a, "History ({s})", .{w.unit.slice()}) catch "History"
-    else
-        "History";
-    return list.list_section(.{ .header = header, .first = true }, rows.items);
+    return list.list_section(.{ .header = "History", .first = true }, rows.items);
 }
 
 fn actions(a: std.mem.Allocator, t: *const Theme, app: *App) *Node {
@@ -480,4 +476,31 @@ test "the sheet's list has a row per value, each inside the sheet's width" {
     var unit_shown = false;
     for (l.rects.items) |r| unit_shown = unit_shown or std.mem.eql(u8, r.text, "IDR");
     try testing.expect(unit_shown);
+}
+
+test "the phone History rows carry the unit after each value; the header stays History" {
+    const w = try testing.allocator.create(Watch);
+    defer testing.allocator.destroy(w);
+    w.* = .{};
+    w.unit.set("IDR");
+    var e = watch_set.Entry.of(0, "139968742401.00");
+    e.number = true;
+    w.record(e);
+    w.record(watch_set.Entry.none(30_000, .missing));
+    e.at_ms = 60_000;
+    w.record(e);
+    const width: f32 = 360;
+    var l = zigui.testing.Layout.init(testing.allocator, width, 600);
+    defer l.deinit();
+    l.begin(null);
+    try l.layout(history(l.fc.arena, l.fc.theme, w, 0, width));
+    var units: usize = 0;
+    var header = false;
+    for (l.rects.items) |r| {
+        if (std.mem.eql(u8, r.text, "IDR")) units += 1;
+        if (std.mem.eql(u8, r.text, "History")) header = true;
+        if (r.text.len > 0) try testing.expect(r.x + r.w <= width + 0.5);
+    }
+    try testing.expectEqual(@as(usize, 2), units); // the two values, not the send without one
+    try testing.expect(header);
 }
