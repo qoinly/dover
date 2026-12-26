@@ -18,6 +18,11 @@ permissions:
 # The Windows app is built but not uploaded and not in the draft unless WINDOWS_RELEASE=on. The
 # Windows dov is attached to the release only with WINDOWS_DOV_RELEASE=on: install.ps1 takes only a
 # signed dov.exe, so it waits for the code signing certificate.
+# MAC_RUNNER picks where the macOS build jobs run, as JSON: unset, GitHub's "macos-latest"; set
+# to ["self-hosted","macOS","ARM64","dover-mac"], the release Mac. Only the jobs that build and
+# hold no secrets (binaries, app-build, mac-dmg) ever ask for it. The check of what they made
+# (mac-dmg-verify) and the publish jobs stay on GitHub's machines, a fresh one each time, so
+# nothing a build left behind on the release Mac can change the check or reach the secrets.
 env:
   MAC_SIGNING: ${{ vars.MAC_SIGNING }}
   WINDOWS_RELEASE: ${{ vars.WINDOWS_RELEASE }}
@@ -37,7 +42,7 @@ jobs:
   binaries:
     name: dov ${{ matrix.platform }}
     needs: on-main
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON(vars.MAC_RUNNER || '"macos-latest"') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -186,7 +191,7 @@ jobs:
     name: build ${{ matrix.platform }}
     needs: on-main
     if: ${{ !contains(github.ref_name, '-') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON(vars.MAC_RUNNER || '"macos-latest"') || matrix.os }}
     strategy:
       fail-fast: true
       matrix:
@@ -301,7 +306,7 @@ jobs:
   mac-dmg:
     name: dmg ${{ matrix.platform }}
     needs: app-publish
-    runs-on: macos-latest
+    runs-on: ${{ fromJSON(vars.MAC_RUNNER || '"macos-latest"') }}
     strategy:
       fail-fast: true
       matrix:
