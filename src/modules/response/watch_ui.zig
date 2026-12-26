@@ -214,6 +214,12 @@ pub fn fit_size(chars: usize, room: f32, size: f32) f32 {
     return std.math.clamp(@floor(room / (n * MONO_ADVANCE)), VALUE_FLOOR, size);
 }
 
+// About how wide `chars` mono characters draw at `size`: the measure fit_size fits to.
+pub fn text_width(chars: usize, size: f32) f32 {
+    const n: f32 = @floatFromInt(@max(chars, 1));
+    return n * MONO_ADVANCE * size;
+}
+
 // "Per minute", "Since first", "Sends": the figures one row shows under the chart.
 pub const Figures = struct { per_minute: []const u8, since: []const u8, sends: []const u8 };
 

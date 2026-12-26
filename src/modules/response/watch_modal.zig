@@ -31,6 +31,8 @@ fn list_w(w: f32) f32 {
     return std.math.clamp(@round(w * 0.27), 220, 300);
 }
 const SPARK_W: f32 = 84;
+const SPARK_MIN: f32 = 40; // narrower than this, the list row leaves its line out
+const ROW_PAD: f32 = 12;
 const SCRIM_ALPHA: f32 = 0.3;
 
 const Phase = enum { closed, opening, open, closing };
@@ -185,12 +187,12 @@ pub fn panel(
     day: i64,
 ) *Node {
     std.debug.assert(chosen_i < s.count);
+    const lw = list_w(w);
     var rows: std.ArrayList(*Node) = .empty;
     for (s.active(), 0..) |*wt, i| {
         if (i > 0) rows.append(a, zigui.col(.{ .height = 1, .bg = t.border }, &.{})) catch {};
-        rows.append(a, list_row(a, t, wt, i, i == chosen_i, day)) catch {};
+        rows.append(a, list_row(a, t, wt, i, i == chosen_i, day, lw)) catch {};
     }
-    const lw = list_w(w);
     const left = zigui.col(.{ .width = lw, .shrink = 0 }, &.{
         zigui.scroll(&list_scroll, .{ .grow = 1, .bar = .auto }, zigui.col(.{}, rows.items)),
     });
@@ -251,32 +253,45 @@ fn list_row(
     i: usize,
     on: bool,
     day: i64,
+    row_w: f32,
 ) *Node {
     std.debug.assert(i < watch_set.MAX_WATCHES);
     const st: ?watch_set.Step = if (watch_set.summary(w)) |su| su.last else null;
-    const none = zigui.text("No value yet", .{ .size = 12, .muted = true });
-    const value = if (st) |x| watch_ui.value_text(a, x.entry, 14) else none;
-    var right: std.ArrayList(*Node) = .empty;
-    right.append(a, watch_ui.badge(a, t, st, 11)) catch {};
-    if (watch_ui.sparkline(a, t, w, SPARK_W, 18, false, day)) |sp| right.append(a, sp) catch {};
-    return zigui.row(.{
-        .cross = .center,
-        .gap = .{ .px = 8 },
-        .pad = .{ .px = 12 },
+    const inner = @max(0, row_w - 2 * ROW_PAD);
+    // The value never truncates: it takes its row's width, a size smaller if it must, and the
+    // little line beside it shows only where there is room left for it.
+    var value: *Node = zigui.text("No value yet", .{ .size = 12, .muted = true });
+    var value_w: f32 = inner;
+    if (st) |x| {
+        const v = watch_text.shown_value(a, x.entry);
+        const size = watch_ui.fit_size(v.len, inner, 14);
+        value = watch_ui.value_text(a, x.entry, size);
+        value_w = watch_ui.text_width(v.len, size);
+    }
+    const room = inner - value_w - 8;
+    var second: std.ArrayList(*Node) = .empty;
+    second.append(a, zigui.row(.{ .grow = 1, .min_width = 0 }, &.{value})) catch {};
+    if (room >= SPARK_MIN) {
+        const sw = @min(SPARK_W, room);
+        if (watch_ui.sparkline(a, t, w, sw, 18, false, day)) |sp| second.append(a, sp) catch {};
+    }
+    return zigui.col(.{
+        .gap = .{ .px = 4 },
+        .pad = .{ .px = ROW_PAD },
         .bg = if (on) zigui.mix(t.popover, t.muted, 0.6) else null,
         .hover_bg = if (on) null else zigui.mix(t.popover, t.muted, 0.3),
         .on_click = choosers[i],
         .name = "watch-modal-row",
     }, &.{
-        zigui.col(.{ .grow = 1, .min_width = 0, .gap = .{ .px = 3 } }, &.{
-            zigui.text(watch_text.short_path(w.path.slice()), .{
+        zigui.row(.{ .cross = .center, .gap = .{ .px = 8 } }, &.{
+            zigui.row(.{ .grow = 1, .min_width = 0 }, &.{zigui.text(watch_text.short_path(w.path.slice()), .{
                 .size = 12,
                 .color = t.foreground,
                 .truncate = true,
-            }),
-            zigui.row(.{ .min_width = 0, .clip = true }, &.{value}),
+            })}),
+            zigui.row(.{ .shrink = 0 }, &.{watch_ui.badge(a, t, st, 11)}),
         }),
-        zigui.col(.{ .shrink = 0, .cross = .flex_end, .gap = .{ .px = 4 } }, right.items),
+        zigui.row(.{ .cross = .center, .gap = .{ .px = 8 } }, second.items),
     });
 }
 
