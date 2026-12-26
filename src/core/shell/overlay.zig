@@ -443,6 +443,7 @@ fn shed_type_items(f: *Frame, app: *App, items: *std.ArrayList(MenuEntry)) void 
     const children = f.arena.dupe(MenuEntry, &kids) catch return;
     items.append(f.arena, .{
         .kind = .submenu,
+        .id = "resp-body-type", // an empty id would count as the open submenu from the first frame
         .label = "Body Type",
         .icon = body_type.icon(cur),
         .children = children,
