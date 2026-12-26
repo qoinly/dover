@@ -31,6 +31,8 @@ pub const State = struct {
     ssl_verify: bool = true,
     send_cookies: bool = true,
     keep_responses: bool = true,
+    // Watch Value: watched response values recorded on each send (off: none recorded or shown).
+    watch_values: bool = true,
     // Scripts (dover.* pre/post JavaScript).
     scripts_enabled: bool = true,
     scripts_timeout_ms: u32 = 5000, // per-stage cap; mapped to the engine's instruction budget

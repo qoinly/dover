@@ -16,7 +16,11 @@ pub const Opts = struct {
 // A closed dropdown trigger: the current value + a chevron in a bordered box. The
 // rect anchors the popup list.
 pub fn view(f: *Frame, text: []const u8, o: Opts) *Node {
-    const t = f.theme;
+    return view_in(f.theme, text, o);
+}
+
+// The same, from a theme alone (a builder that takes no frame).
+pub fn view_in(t: *const zigui.Theme, text: []const u8, o: Opts) *Node {
     const value = zigui.text(text, .{ .size = 13, .color = o.color, .weight = if (o.bold) .semi_bold else .normal });
     // Value, optionally behind a leading icon (e.g. the response body-type glyph).
     const lead = if (o.icon) |ic| zigui.row(.{ .cross = .center, .gap = .{ .px = 7 } }, &.{

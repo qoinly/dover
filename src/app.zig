@@ -47,6 +47,8 @@ const variable_input = @import("core/widget/variable_input.zig");
 const window_keys = @import("core/shell/window_keys.zig");
 const env_manager_dialog = @import("modules/environments/manager.zig");
 const kept_responses = @import("modules/response/kept.zig");
+const watch_sheet = @import("modules/response/watch_sheet.zig");
+const watch_modal = @import("modules/response/watch_modal.zig");
 const dvex_dialog_widget = @import("modules/environments/dvex_dialog.zig");
 const vars_panel_widget = @import("modules/variables/panel.zig");
 const variant_dialog_widget = @import("modules/variables/variant_dialog.zig");
@@ -107,6 +109,10 @@ const update_state = @import("modules/update/state.zig");
 const update_ui = @import("modules/update/ui.zig");
 const handoff = @import("modules/update/handoff.zig");
 const build_options = @import("build_options");
+const color_maps = @import("core/theme/color_maps.zig");
+// The test build has no build number.
+const app_build: u32 = if (@hasDecl(build_options, "build")) build_options.build else 0;
+const app_version_label = @import("core/version_label.zig").label(build_options.version, app_build);
 
 const Frame = zigui.Frame;
 const Node = zigui.Node;
@@ -668,6 +674,38 @@ pub const App = struct {
     // Blocking, so callers run it on their own thread.
     pub fn http_request(app: *App, a: std.mem.Allocator, method: std.http.Method, url: []const u8, headers: []const net_fetch.Header, body: []const u8, max_len: usize) ?net_fetch.Response {
         return net_fetch.request(app.sys, a, method, url, headers, body, max_len);
+    }
+
+    // http_request that says why there was no answer: .ok {status, body, retry_after_s} or
+    // .failed {kind, err_name, ms}. Blocking, so callers run it on their own thread.
+    pub fn http_request_result(
+        app: *App,
+        a: std.mem.Allocator,
+        method: std.http.Method,
+        url: []const u8,
+        headers: []const net_fetch.Header,
+        body: []const u8,
+        max_len: usize,
+    ) net_fetch.Result {
+        return net_fetch.request_result(app.sys, a, method, url, headers, body, max_len);
+    }
+
+    // What the footer and About show: "v2.0.2 (build 2026122501)".
+    pub fn version_label(_: *const App) []const u8 {
+        return app_version_label;
+    }
+
+    // The hue the app's warnings use on theme `t` (amber on a light theme, peach on a dark one).
+    pub fn warn_color(_: *const App, t: *const zigui.Theme) zigui.Rgba {
+        return color_maps.warn(t);
+    }
+
+    // Look for a newer Dover now: the update check on a computer, the download page on a phone,
+    // where the store updates the app.
+    pub fn check_for_updates(app: *App) void {
+        const mobile = comptime builtin.abi.isAndroid() or builtin.os.tag == .ios;
+        if (mobile) return app.open_url(update_ui.DOWNLOAD_URL);
+        update_ui.check_now(app);
     }
 
     // Subscribe to a long-lived Server-Sent Events stream. Returns a handle the caller polls for
@@ -1499,6 +1537,7 @@ pub const App = struct {
             .ssl_verify = app.settings.ssl_verify,
             .send_cookies = app.settings.send_cookies,
             .keep_responses = app.settings.keep_responses,
+            .watch_values = app.settings.watch_values,
             .scripts_enabled = app.settings.scripts_enabled,
             .scripts_timeout_ms = app.settings.scripts_timeout_ms,
             .scripts_halt_on_error = app.settings.scripts_halt_on_error,
@@ -1597,6 +1636,7 @@ pub const App = struct {
     // Any dropdown, context menu, or modal is up (something is drawn over the body).
     pub fn overlay_active(app: *const App) bool {
         return app.menu_open() or app.palette.open or app.save_dialog.open or app.save_example_dialog.open or app.share_image.open or
+            watch_sheet.is_open() or watch_modal.is_open() or
             app.import_dialog.open or app.import_values.open or app.settings.open or app.cookies_manager.open or
             app.history_view.open or app.env_manager.open or app.confirm.open or app.crud.rename_open or
             app.tab_close.open or app.variant_picker.open or app.client_certs.open or app.alert.open or

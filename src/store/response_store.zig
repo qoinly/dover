@@ -10,11 +10,9 @@ const ResponseRecord = @import("../model/ResponseRecord.zig");
 // a key of its own (`derive`) that needs both this device's key and the workspace's variables
 // key, under a frame of its own whose authenticated header names the workspace and request.
 
-pub const Key = [crypt.KEY_LEN]u8;
-const Aead = std.crypto.aead.chacha_poly.XChaCha20Poly1305;
-const Hkdf = std.crypto.kdf.hkdf.HkdfSha256;
+const sealed = @import("sealed.zig");
+pub const Key = sealed.Key;
 const MAGIC = "DVRS";
-const HEAD_LEN = MAGIC.len + 1 + Aead.nonce_length;
 const INFO = "dover-responses-v1";
 pub const BODY_KEEP: usize = 1 << 20; // a larger body keeps its metadata only
 pub const WS_CAP: u64 = 50 << 20; // past this, a workspace's oldest files go first
@@ -41,45 +39,17 @@ pub const Loaded = struct {
 // The sealing key: a teammate holding the variables key lacks this device's, and a device
 // removed from a team lacks the team's, so neither opens a file on its own.
 pub fn derive(device: Key, vars: Key) Key {
-    std.debug.assert(device.len == vars.len);
-    const prk = Hkdf.extract(&vars, &device);
-    var out: Key = undefined;
-    Hkdf.expand(&out, INFO, prk);
-    std.debug.assert(!std.mem.eql(u8, &out, &device));
-    return out;
+    return sealed.derive(device, vars, INFO);
 }
 
-// The header and the names it stands for, authenticated with the ciphertext, so a file moved
-// under another workspace's or request's name never opens as theirs.
-fn ad_into(buf: []u8, head: []const u8, ws: []const u8, rid: []const u8) ![]const u8 {
-    std.debug.assert(head.len == HEAD_LEN);
-    return std.fmt.bufPrint(buf, "{s}{d}:{s}{d}:{s}", .{ head, ws.len, ws, rid.len, rid });
-}
+const FRAME: sealed.Frame = .{ .magic = MAGIC, .version = VERSION };
 
 fn seal(a: std.mem.Allocator, io: std.Io, key: Key, ws: []const u8, rid: []const u8, plain: []const u8) ![]u8 {
-    const out = try a.alloc(u8, HEAD_LEN + plain.len + Aead.tag_length);
-    @memcpy(out[0..MAGIC.len], MAGIC);
-    out[MAGIC.len] = VERSION;
-    io.random(out[MAGIC.len + 1 .. HEAD_LEN]);
-    var adb: [HEAD_LEN + 2 * 300]u8 = undefined;
-    const ad = try ad_into(&adb, out[0..HEAD_LEN], ws, rid);
-    const nonce = out[MAGIC.len + 1 ..][0..Aead.nonce_length].*;
-    const tag = out[out.len - Aead.tag_length ..][0..Aead.tag_length];
-    Aead.encrypt(out[HEAD_LEN .. out.len - Aead.tag_length], tag, plain, ad, nonce, key);
-    return out;
+    return sealed.seal(a, io, key, FRAME, ws, rid, plain);
 }
 
 fn open(a: std.mem.Allocator, key: Key, ws: []const u8, rid: []const u8, framed: []const u8) ![]u8 {
-    if (framed.len < HEAD_LEN + Aead.tag_length) return error.BadFormat;
-    if (!std.mem.eql(u8, framed[0..MAGIC.len], MAGIC) or framed[MAGIC.len] != VERSION) return error.BadFormat;
-    var adb: [HEAD_LEN + 2 * 300]u8 = undefined;
-    const ad = ad_into(&adb, framed[0..HEAD_LEN], ws, rid) catch return error.BadFormat;
-    const nonce = framed[MAGIC.len + 1 ..][0..Aead.nonce_length].*;
-    const tag = framed[framed.len - Aead.tag_length ..][0..Aead.tag_length].*;
-    const ct = framed[HEAD_LEN .. framed.len - Aead.tag_length];
-    const plain = try a.alloc(u8, ct.len);
-    Aead.decrypt(plain, ct, tag, ad, nonce, key) catch return error.AuthFailed;
-    return plain;
+    return sealed.open(a, key, FRAME, ws, rid, framed);
 }
 
 // A loaded response may hold secrets: what backs its arena is wiped as it is given back.

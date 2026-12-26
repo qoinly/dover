@@ -11,6 +11,7 @@ const Node = zigui.Node;
 const Frame = zigui.Frame;
 const App = @import("../app.zig").App;
 const kept = @import("../modules/response/kept.zig");
+const watch = @import("../modules/response/watch.zig");
 const theme = @import("../core/theme/theme.zig");
 const fonts = @import("../core/theme/fonts.zig");
 const color_maps = @import("../core/theme/color_maps.zig");
@@ -90,6 +91,7 @@ pub fn view(f: *Frame, app: *App) *Node {
         toggle_tile(f, app, .arrow_right, .peach, "Follow redirects", "Follow 3xx responses automatically.", s.follow_redirects, App.net_toggle_follow),
         toggle_tile(f, app, .package, .mauve, "Send cookies", "Store Set-Cookie and replay on matching hosts.", s.send_cookies, App.net_toggle_cookies),
         toggle_tile(f, app, .archive, .sky, "Keep last responses", "Kept on this device after a restart, encrypted. Never synced.", s.keep_responses, kept.toggle),
+        watch_tile(f, app),
         list.list_tile(.{
             .title = "Clear saved responses",
             .icon = .trash,
@@ -195,6 +197,13 @@ fn add(f: *Frame, kids: *std.ArrayList(*Node), n: *Node) void {
 
 // A setting with a switch: on iOS the switch takes the tap, on Android the whole row does
 // (and explains the setting under its title).
+const watch_note = "Recorded on each send, on this device only. Never synced or exported.";
+
+fn watch_tile(f: *Frame, app: *App) *Node {
+    const on = app.settings.watch_values;
+    return toggle_tile(f, app, .eye, .peach, "Watch values", watch_note, on, watch.toggle_global);
+}
+
 fn toggle_tile(f: *Frame, app: *App, ico: zigui.Icon, hue: color_maps.Hue, name: []const u8, summary: []const u8, on: bool, comptime handler: fn (*App) void) *Node {
     // One switch state per setting: naming the handler makes the type (and its state) its own.
     const Switch = struct {

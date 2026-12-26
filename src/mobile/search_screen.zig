@@ -143,7 +143,12 @@ fn hit_row(f: *Frame, app: *App, e: *const State.Entry, m: ?search.Match, qlen: 
     var lines: std.ArrayList(*Node) = .empty;
     lines.append(f.arena, marked(f, name, name_pos, qlen, 15, t.foreground, false)) catch {};
     if (e.url.len > 0) lines.append(f.arena, marked(f, e.url, url_pos, qlen, 12, t.muted_foreground, true)) catch {};
-    if (m) |x| if (x.where == .content) lines.append(f.arena, context_line(f, x, qlen)) catch {};
+    if (m) |x| switch (x.where) {
+        .content => lines.append(f.arena, context_line(f, x, qlen)) catch {},
+        .folder => lines.append(f.arena, marked(f, e.folder, x.pos, qlen, 12, t.muted_foreground, false)) catch {},
+        .collection => lines.append(f.arena, marked(f, e.collection, x.pos, qlen, 12, t.muted_foreground, false)) catch {},
+        .name, .url => {},
+    };
     if (app.palette.scope == .all_workspaces and e.ws_name.len > 0) {
         lines.append(f.arena, zigui.text(e.ws_name, .{ .size = 11, .color = t.muted_foreground, .truncate = true })) catch {};
     }

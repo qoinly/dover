@@ -279,14 +279,15 @@ pub fn items(f: *zigui.Frame, app: *App) []const MenuEntry {
 }
 
 // The addon's view of a workspace it keeps in sync, for the chip and its menu; null in builds
-// without an addon, and for a workspace the addon doesn't keep.
-pub const CloudChip = struct { label: []const u8, detail: []const u8, busy: bool };
+// without an addon, and for a workspace the addon doesn't keep. warn: its last sync ran into a
+// problem, which the chip marks with a dot and `detail` names.
+pub const CloudChip = struct { label: []const u8, detail: []const u8, busy: bool, warn: bool };
 
 pub fn cloud_chip(app: *App) ?CloudChip {
     if (comptime !@hasDecl(addon, "cloud_chip")) return null;
     const c = addon.cloud_chip(app) orelse return null;
     std.debug.assert(c.label.len > 0);
-    return .{ .label = c.label, .detail = c.detail, .busy = c.busy };
+    return .{ .label = c.label, .detail = c.detail, .busy = c.busy, .warn = c.warn };
 }
 
 pub fn on_select(app: *App, id: []const u8) void {

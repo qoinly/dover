@@ -39,12 +39,20 @@ pub fn view(f: *Frame, app: *App, tab: model.Tab) *Node {
         if (app.request_addon_tab)
             zigui.col(.{ .grow = 1, .clip = true }, &.{request_panel.view(f, app, tab)})
         else
-            zigui.col(.{ .height = app.request_pane_h, .shrink = 0, .clip = true }, &.{
+            zigui.col(.{ .height = pane_h(app.request_pane_h, app.workbench_rect[3]), .shrink = 0, .clip = true }, &.{
                 request_panel.view(f, app, tab),
             }),
         if (app.request_addon_tab) zigui.col(.{}, &.{}) else zigui.resize_handle(.{ .orientation = .vertical, .on_drag = zigui.on_drag(App, resize) }),
         if (app.request_addon_tab) zigui.col(.{}, &.{}) else response_panel.view(f, app, tab),
     });
+}
+
+// The request pane's height in a workbench `wh` tall: the height the divider was left at, less
+// whatever a smaller window no longer has room for, so the response pane keeps its least and
+// never runs over the status bar. The divider's place is kept for when the window grows again.
+fn pane_h(want: f32, wh: f32) f32 {
+    if (wh <= 0) return want; // the first frame, before the workbench was laid out
+    return std.math.clamp(want, MIN_PANE, @max(MIN_PANE, wh - RESPONSE_MIN));
 }
 
 // Per-frame request-tab bookkeeping shared by the desktop workbench and the mobile
@@ -189,4 +197,11 @@ fn resize(app: *App, _: f32, y: f32) void {
     const h = app.workbench_rect[3];
     app.request_pane_h = std.math.clamp(y - top, MIN_PANE, @max(MIN_PANE, h - RESPONSE_MIN));
     app.request_pane_user_set = true; // the user took control: stop auto-sizing
+}
+
+test "a request pane left tall gives way when the window shrinks, and comes back when it grows" {
+    try std.testing.expectEqual(@as(f32, 700), pane_h(700, 1000));
+    try std.testing.expectEqual(@as(f32, 480 - RESPONSE_MIN), pane_h(700, 480));
+    try std.testing.expectEqual(MIN_PANE, pane_h(700, 100));
+    try std.testing.expectEqual(@as(f32, 340), pane_h(340, 0));
 }

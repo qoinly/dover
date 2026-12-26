@@ -2,6 +2,7 @@ const std = @import("std");
 const sqlite = @import("sqlite.zig");
 const model = @import("../../model/root.zig");
 const ids = @import("../../store/ids.zig");
+const log = std.log.scoped(.legacy);
 
 // Maps the Dover Legacy DB (flat rows + FK adjacency) into Dover's nested model plus the
 // flat environment/variable/variant lists the VarStore imports. All allocation is in
@@ -104,13 +105,15 @@ pub fn read(a: std.mem.Allocator, db: sqlite.Db, master: [32]u8) Error![]Bundle 
             });
         }
 
+        const variants = try read_variants(a, &variants_t, &ve_t, ws_id, ws_of);
+        const vars = try read_variables(a, &vars_t, master, ws_id, ws_of);
         try bundles.append(a, .{
             .id = ws_id,
             .name = txt(col(ws_cols, wr, "name")),
             .collections = try cols_out.toOwnedSlice(a),
             .environments = try read_environments(a, &envs_t, ws_id),
-            .variables = try read_variables(a, &vars_t, master, ws_id, ws_of),
-            .variants = try read_variants(a, &variants_t, &ve_t, ws_id, ws_of),
+            .variables = try drop_orphans(a, vars, variants),
+            .variants = variants,
         });
     }
     return bundles.toOwnedSlice(a);
@@ -297,6 +300,8 @@ fn read_variables(a: std.mem.Allocator, t: *const Table, master: [32]u8, ws_id: 
         if (!std.mem.eql(u8, owner_ws, ws_id)) continue;
 
         const id = try idv(col(cols, r, "id"));
+        const raw_variant = optxt(col(cols, r, "variant_id")) orelse "";
+        const variant_id = safe_or_empty(raw_variant) orelse continue;
         const secret = intv(col(cols, r, "is_secret")) != 0;
         const value = if (secret)
             (decrypt_secret(a, col(cols, r, "value_cipher").as_blob() orelse "", id, master) orelse "")
@@ -307,7 +312,7 @@ fn read_variables(a: std.mem.Allocator, t: *const Table, master: [32]u8, ws_id: 
             .scope_type = scope,
             // The one workspace is implicit in the per-workspace VarStore, so its scope_id is empty.
             .scope_id = if (scope == .workspace) "" else scope_id,
-            .variant_id = optxt(col(cols, r, "variant_id")) orelse "",
+            .variant_id = variant_id,
             .key = txt(col(cols, r, "name")),
             .value = value,
             .enabled = intv(col(cols, r, "enabled")) != 0,
@@ -328,7 +333,10 @@ fn read_variants(a: std.mem.Allocator, t: *const Table, ve: *const Table, ws_id:
     const ve_rows = ve.rows;
     const ve_cols = ve.cols;
     for (ve_rows) |r| {
-        try push(a, []const u8, &envs, txt(col(ve_cols, r, "variant_id")), txt(col(ve_cols, r, "environment_id")));
+        const env = txt(col(ve_cols, r, "environment_id"));
+        // Only this workspace's own environments, so a damaged file can't bind across workspaces.
+        if (!ids.safe(env) or !std.mem.eql(u8, ws_of.get(env) orelse "", ws_id)) continue;
+        try push(a, []const u8, &envs, txt(col(ve_cols, r, "variant_id")), env);
     }
 
     var out: std.ArrayListUnmanaged(model.Variant) = .empty;
@@ -336,6 +344,13 @@ fn read_variants(a: std.mem.Allocator, t: *const Table, ve: *const Table, ws_id:
         const scope = std.meta.stringToEnum(model.Scope, txt(col(cols, r, "scope_type"))) orelse continue;
         const scope_id = txt(col(cols, r, "scope_id"));
         if (!std.mem.eql(u8, ws_of.get(scope_id) orelse "", ws_id)) continue;
+        // Dover has variants on collections and folders only: a Legacy one on the workspace or an
+        // environment, with the values written for it, stays behind (drop_orphans) and is logged.
+        if (scope != .collection and scope != .folder) {
+            log.warn("legacy: a {s} variant is not carried over", .{@tagName(scope)});
+            continue;
+        }
+        if (!ids.safe(scope_id)) continue;
         const id = try idv(col(cols, r, "id"));
         try out.append(a, .{
             .id = id,
@@ -365,6 +380,29 @@ fn col(cols: []const []const u8, row: sqlite.Row, name: []const u8) sqlite.Value
     for (cols, 0..) |c, i| if (std.mem.eql(u8, c, name)) return row.col(i);
     return .null;
 }
+// `s` when it is empty or a safe id, else null (a value naming an odd variant is skipped).
+fn safe_or_empty(s: []const u8) ?[]const u8 {
+    if (s.len == 0) return s;
+    return if (ids.safe(s)) s else null;
+}
+
+// The values whose variant didn't come over: they could never apply, so they don't either.
+fn drop_orphans(
+    a: std.mem.Allocator,
+    vars: []const model.Variable,
+    variants: []const model.Variant,
+) Error![]const model.Variable {
+    var kept: std.StringHashMapUnmanaged(void) = .empty;
+    for (variants) |vt| try kept.put(a, vt.id, {});
+    var out: std.ArrayListUnmanaged(model.Variable) = .empty;
+    for (vars) |v| {
+        if (v.variant_id.len > 0 and !kept.contains(v.variant_id)) continue;
+        try out.append(a, v);
+    }
+    std.debug.assert(out.items.len <= vars.len);
+    return out.toOwnedSlice(a);
+}
+
 fn txt(v: sqlite.Value) []const u8 {
     return v.as_text() orelse "";
 }
@@ -450,4 +488,125 @@ test "a folder that is its own parent stops at the depth limit" {
     var reqs: std.StringHashMapUnmanaged(std.ArrayListUnmanaged(OrdReq)) = .empty;
     try push(a, OrdFolder, &folders, "fld-x", .{ .sort = 0, .id = "fld-x", .name = "x" });
     try testing.expectError(error.BadPage, build_folders(a, "fld-x", &folders, &reqs, 0));
+}
+
+test "a Dover Legacy variant comes with its environments and its own values, and stays with its workspace" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ws = "019e2eef-fcd1-741e-b5d8-32857f9ec584"; // a Legacy id is a UUID
+    const col_id = "019e2eef-fcd1-741e-b5d8-000000000c01";
+    const env_id = "019e2eef-fcd1-741e-b5d8-000000000e01";
+    const var_id = "019e2eef-fcd1-741e-b5d8-000000000a01";
+    var ws_of: std.StringHashMapUnmanaged([]const u8) = .empty;
+    try ws_of.put(a, ws, ws);
+    try ws_of.put(a, col_id, ws);
+    try ws_of.put(a, env_id, ws);
+    try ws_of.put(a, "other-collection", "other-workspace");
+
+    const vt_cols = [_][]const u8{
+        "id",
+        "scope_type",
+        "scope_id",
+        "name",
+        "sort_order",
+    };
+    var vt_rows = [_]sqlite.Row{
+        .{ .cols = try a.dupe(sqlite.Value, &.{
+            .{ .text = var_id },
+            .{ .text = "collection" },
+            .{ .text = col_id },
+            .{ .text = "ITP" },
+            .{ .int = 0 },
+        }) },
+        .{ .cols = try a.dupe(sqlite.Value, &.{
+            .{ .text = "elsewhere" },
+            .{ .text = "collection" },
+            .{ .text = "other-collection" },
+            .{ .text = "TEST" },
+            .{ .int = 1 },
+        }) },
+        .{ .cols = try a.dupe(sqlite.Value, &.{
+            .{ .text = "019e2eef-fcd1-741e-b5d8-000000000a02" },
+            .{ .text = "workspace" },
+            .{ .text = ws },
+            .{ .text = "WS" },
+            .{ .int = 2 },
+        }) },
+    };
+    const ve_cols = [_][]const u8{ "variant_id", "environment_id" };
+    try ws_of.put(a, "other-environment", "other-workspace");
+    var ve_rows = [_]sqlite.Row{
+        .{ .cols = try a.dupe(sqlite.Value, &.{ .{ .text = var_id }, .{ .text = env_id } }) },
+        // Another workspace's environment never binds here.
+        .{ .cols = try a.dupe(sqlite.Value, &.{
+            .{ .text = var_id },
+            .{ .text = "other-environment" },
+        }) },
+    };
+    const vt: Table = .{ .rows = &vt_rows, .cols = &vt_cols };
+    const ve: Table = .{ .rows = &ve_rows, .cols = &ve_cols };
+
+    const got = try read_variants(a, &vt, &ve, ws, ws_of);
+    try testing.expectEqual(@as(usize, 1), got.len);
+    try testing.expectEqualStrings(var_id, got[0].id);
+    try testing.expectEqualStrings("ITP", got[0].name);
+    try testing.expectEqual(model.Scope.collection, got[0].scope_type);
+    try testing.expectEqualStrings(col_id, got[0].scope_id);
+    try testing.expectEqual(@as(usize, 1), got[0].environment_ids.len);
+    try testing.expectEqualStrings(env_id, got[0].environment_ids[0]);
+
+    // A value written for that variant keeps the link, so it applies only when ITP is picked.
+    const v_cols = [_][]const u8{
+        "id",
+        "scope_type",
+        "scope_id",
+        "variant_id",
+        "name",
+        "value_plain",
+        "is_secret",
+        "enabled",
+        "sort_order",
+    };
+    var v_rows = [_]sqlite.Row{
+        .{ .cols = try a.dupe(sqlite.Value, &.{
+            .{ .text = "019e2eef-fcd1-741e-b5d8-000000000b01" },
+            .{ .text = "collection" },
+            .{ .text = col_id },
+            .{ .text = var_id },
+            .{ .text = "HOST" },
+            .{ .text = "https://itp.example" },
+            .{ .int = 0 },
+            .{ .int = 1 },
+            .{ .int = 0 },
+        }) },
+        .{ .cols = try a.dupe(sqlite.Value, &.{
+            .{ .text = "019e2eef-fcd1-741e-b5d8-000000000b02" },
+            .{ .text = "collection" },
+            .{ .text = col_id },
+            .null,
+            .{ .text = "HOST" },
+            .{ .text = "https://default.example" },
+            .{ .int = 0 },
+            .{ .int = 1 },
+            .{ .int = 1 },
+        }) },
+    };
+    const vars: Table = .{ .rows = &v_rows, .cols = &v_cols };
+    const vals = try read_variables(a, &vars, @splat(0), ws, ws_of);
+    try testing.expectEqual(@as(usize, 2), vals.len);
+    try testing.expectEqualStrings(var_id, vals[0].variant_id);
+    try testing.expectEqualStrings("https://itp.example", vals[0].value);
+    try testing.expectEqualStrings("", vals[1].variant_id); // the collection's defaults
+
+    // A value for a variant that didn't come over (the workspace one) is left behind with it.
+    const orphan: model.Variable = .{
+        .id = "x",
+        .scope_type = .workspace,
+        .variant_id = "019e2eef-fcd1-741e-b5d8-000000000a02",
+        .key = "K",
+        .value = "v",
+    };
+    const kept = try drop_orphans(a, &.{ vals[0], vals[1], orphan }, got);
+    try testing.expectEqual(@as(usize, 2), kept.len);
 }

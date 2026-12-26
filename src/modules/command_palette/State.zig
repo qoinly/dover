@@ -7,6 +7,7 @@ const model = @import("../../model/root.zig");
 const State = @This();
 
 pub const QUERY_MAX = 128;
+pub const TIP_ROWS = 64; // rows past this many show no URL tooltip
 
 pub const Scope = enum { this_workspace, all_workspaces };
 
@@ -24,6 +25,12 @@ pub const Entry = struct {
     method: model.Method,
     name: []const u8,
     url: []const u8,
+    // Where the request sits, to tell same-named requests apart: its collection and the folder
+    // holding it ("" when it sits in the collection itself). `deep`: folders lie between the
+    // two, shown as one "...". Shared by every entry of that collection or folder.
+    collection: []const u8 = "",
+    folder: []const u8 = "",
+    deep: bool = false,
     segs: []const Seg = &.{}, // header/param/body/... fields, for deep search + match context
 };
 
@@ -43,6 +50,10 @@ resume_input: u32 = 0,
 // palette is closed, so it is the caret from just before the palette opened.
 resume_caret: usize = 0,
 scroll: zigui.ScrollState = .{},
+// Where the list and each row's cut URL were drawn last frame, for the full URL's tooltip. A
+// row whose URL shows whole leaves its rect empty.
+list_rect: [4]f32 = @splat(0),
+url_rects: [TIP_ROWS][4]f32 = @splat(@splat(0)),
 scope: Scope = .this_workspace,
 // Search index, rebuilt on open and on a scope flip. Arena-owned so a rebuild is one reset.
 arena: ?*std.heap.ArenaAllocator = null,
@@ -67,6 +78,7 @@ pub fn reset(self: *State) void {
     self.all_selected = false;
     self.selected = 0;
     self.scroll = .{};
+    self.url_rects = @splat(@splat(0));
 }
 
 // Append a typed codepoint (UTF-8). Silently drops when the buffer is full.

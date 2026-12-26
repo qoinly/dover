@@ -17,6 +17,9 @@ const fonts = @import("../../core/theme/fonts.zig");
 const MONO = fonts.mono;
 const SIZE = 12;
 const INDENT = 14;
+const TIME_W = 88;
+const STAGE_W = 34; // "Post" at 11 px, with room to spare
+const LINE_H = 16; // one 12 px message line: the fixed columns centre on it
 const MAX_DEPTH = 8;
 pub const CHILD_MAX = 100; // an opened object or array shows this many, then "…N more"
 pub const MAX_JSON = 32 * 1024; // don't build a node tree for a huge logged blob
@@ -32,21 +35,29 @@ pub fn view(f: *Frame, app: *App, resp: *const model.ResponseRecord) *Node {
 }
 
 fn row(f: *Frame, e: ConsoleEntry) *Node {
-    const t = f.theme;
     var argn: std.ArrayList(*Node) = .empty;
     for (e.args) |a| argn.append(f.arena, arg_node(f, a)) catch {};
+    return line(f.theme.border, tint(f, e.level), .{
+        .time = zigui.text(fmt_time(f, e.timestamp_ms), .{ .size = 11, .muted = true, .font_family = MONO }),
+        .icon = zigui.icon(level_icon(e.level), .{ .size = 14, .color = level_color(f, e.level) }),
+        .stage = zigui.text(e.stage, .{ .size = 11, .muted = true }),
+        .args = argn.toOwnedSlice(f.arena) catch &.{},
+    });
+}
+
+const Parts = struct { time: *Node, icon: *Node, stage: *Node, args: []const *Node };
+
+// One row's layout. Time, level and stage keep fixed widths and sit centred on the first line, so
+// every row's message starts at the same x whatever its stage or length.
+fn line(border: Rgba, bg: ?Rgba, p: Parts) *Node {
     return zigui.col(.{}, &.{
-        zigui.row(.{ .cross = .flex_start, .pad = .{ .px = 10 }, .gap = .{ .px = 10 }, .bg = tint(f, e.level) }, &.{
-            zigui.row(.{ .width = 88 }, &.{
-                zigui.text(fmt_time(f, e.timestamp_ms), .{ .size = 11, .muted = true, .font_family = MONO }),
-            }),
-            zigui.icon(level_icon(e.level), .{ .size = 14, .color = level_color(f, e.level) }),
-            zigui.row(.{ .width = 30 }, &.{
-                zigui.text(e.stage, .{ .size = 11, .muted = true }),
-            }),
-            zigui.row(.{ .grow = 1, .wrap = true, .gap = .{ .px = 6 }, .cross = .flex_start }, argn.toOwnedSlice(f.arena) catch &.{}),
+        zigui.row(.{ .cross = .flex_start, .pad = .{ .px = 10 }, .gap = .{ .px = 10 }, .bg = bg }, &.{
+            zigui.row(.{ .width = TIME_W, .shrink = 0, .height = LINE_H, .cross = .center }, &.{p.time}),
+            zigui.row(.{ .width = 14, .shrink = 0, .height = LINE_H, .cross = .center }, &.{p.icon}),
+            zigui.row(.{ .width = STAGE_W, .shrink = 0, .height = LINE_H, .cross = .center }, &.{p.stage}),
+            zigui.row(.{ .grow = 1, .min_width = 0, .wrap = true, .gap = .{ .px = 6 }, .cross = .flex_start, .name = "console-args" }, p.args),
         }),
-        zigui.col(.{ .height = 1, .bg = t.border }, &.{}),
+        zigui.col(.{ .height = 1, .bg = border }, &.{}),
     });
 }
 
@@ -215,4 +226,27 @@ test "an opened container shows its first children and counts the rest" {
     try std.testing.expectEqual(@as(?usize, null), rest(CHILD_MAX));
     try std.testing.expectEqual(@as(?usize, 1), rest(CHILD_MAX + 1));
     try std.testing.expectEqual(@as(?usize, 900), rest(1000));
+}
+
+test "every console row starts its message at the same x, whatever its stage or length" {
+    var l = zigui.testing.Layout.init(std.testing.allocator, 520, 200);
+    defer l.deinit();
+    var xs: [2]f32 = undefined;
+    const entries = [_]ConsoleEntry{
+        .{ .stage = "Pre", .args = &.{"Do balance inquiry"} },
+        .{ .stage = "Post", .args = &.{ "Response from vendor:", "OK", "and a long tail that has to wrap onto a second line here" } },
+    };
+    for (entries, 0..) |e, i| {
+        l.begin(null);
+        var args: [3]*Node = undefined;
+        for (e.args, 0..) |a, j| args[j] = leaf(a, null);
+        try l.layout(line(l.theme.border, null, .{
+            .time = zigui.text("15:44:04.081", .{ .size = 11, .font_family = MONO }),
+            .icon = zigui.icon(.square_terminal, .{ .size = 14 }),
+            .stage = zigui.text(e.stage, .{ .size = 11 }),
+            .args = args[0..e.args.len],
+        }));
+        xs[i] = (try l.get("console-args")).x;
+    }
+    try std.testing.expectEqual(xs[0], xs[1]);
 }

@@ -98,6 +98,9 @@ pub const Cancel = struct {
     mu: std.atomic.Mutex = .unlocked,
     flag: bool = false,
     expired: bool = false, // the request's deadline passed (a timeout, not the user's cancel)
+    // A socket was armed since the deadline started: the request got a connection, so a timeout
+    // after it is a slow server, not an address the network drops.
+    connected: bool = false,
     socket: ?std.posix.fd_t = null,
 
     // Tiny spinlock: the critical sections are a field write plus at most one shutdown()
@@ -110,6 +113,7 @@ pub const Cancel = struct {
         defer self.mu.unlock();
         self.flag = false;
         self.expired = false;
+        self.connected = false;
         self.socket = null;
     }
     pub fn request(self: *Cancel) void {
@@ -144,6 +148,12 @@ pub const Cancel = struct {
         defer self.mu.unlock();
         std.debug.assert(self.socket == null); // no request of this Cancel is in flight
         self.expired = false;
+        self.connected = false;
+    }
+    pub fn was_connected(self: *Cancel) bool {
+        self.lock();
+        defer self.mu.unlock();
+        return self.connected;
     }
     // disarm, also telling whether the deadline had passed first: a read the abort cut short
     // returns what it had, and the caller must not take that partial body for the response.
@@ -160,6 +170,7 @@ pub const Cancel = struct {
         self.lock();
         defer self.mu.unlock();
         self.socket = s;
+        self.connected = true;
         if (self.expired or self.flag) abort_socket(s);
     }
     pub fn disarm(self: *Cancel) void {
@@ -263,7 +274,9 @@ const android_dns = if (builtin.abi == .android) struct {
     extern fn getaddrinfo(node: [*:0]const u8, service: ?[*:0]const u8, hints: ?*const AddrInfo, res: *?*AddrInfo) c_int;
     extern fn freeaddrinfo(res: ?*AddrInfo) void;
 
-    fn resolve(host: []const u8, port: u16) !net.IpAddress {
+    // Every address the system gives, in its order, so the connect race can move past one a
+    // network drops (a CDN host has several, and some networks block one of them).
+    fn resolve(host: []const u8, port: u16, out: []net.IpAddress) !usize {
         var hostz: [256]u8 = undefined;
         if (host.len >= hostz.len) return error.UnknownHostName;
         @memcpy(hostz[0..host.len], host);
@@ -274,19 +287,35 @@ const android_dns = if (builtin.abi == .android) struct {
         var res: ?*AddrInfo = null;
         if (getaddrinfo(@ptrCast(&hostz), null, &hints, &res) != 0) return error.NameServerFailure;
         defer freeaddrinfo(res);
+        var n: usize = 0;
         var it = res;
         while (it) |ai| : (it = ai.next) {
             const sa = ai.addr orelse continue;
-            const p: [*]const u8 = @ptrCast(sa);
-            if (ai.family == 2) { // AF_INET: sockaddr_in, addr [4]u8 at offset 4
-                return .{ .ip4 = .{ .bytes = p[4..8].*, .port = port } };
-            } else if (ai.family == 10) { // AF_INET6: sockaddr_in6, addr [16]u8 at offset 8
-                return .{ .ip6 = .{ .port = port, .bytes = p[8..24].* } };
-            }
+            const ip = sockaddr_ip(ai.family, @ptrCast(sa), ai.addrlen, port) orelse continue;
+            n = add_unique(out, n, ip);
         }
-        return error.UnknownHostName;
+        if (n == 0) return error.UnknownHostName;
+        return n;
     }
 } else struct {};
+
+// The address in a bionic sockaddr of `family` and `len` bytes, or null for any other family or a
+// sockaddr too short to hold the address.
+fn sockaddr_ip(family: c_int, p: [*]const u8, len: usize, port: u16) ?net.IpAddress {
+    // sockaddr_in: family(2) port(2) addr(4); sockaddr_in6: family(2) port(2) flow(4) addr(16).
+    if (family == 2 and len >= 8) return .{ .ip4 = .{ .bytes = p[4..8].*, .port = port } };
+    if (family == 10 and len >= 24) return .{ .ip6 = .{ .port = port, .bytes = p[8..24].* } };
+    return null;
+}
+
+// Appends `ip` to out[0..n] unless it is there already or out is full; the new length.
+fn add_unique(out: []net.IpAddress, n: usize, ip: net.IpAddress) usize {
+    std.debug.assert(n <= out.len);
+    if (n == out.len) return n;
+    for (out[0..n]) |have| if (have.eql(&ip)) return n;
+    out[n] = ip;
+    return n + 1;
+}
 
 // What a name lookup and a connect give: the stream and how long each phase took.
 const Reached = struct { stream: net.Stream, dns_ns: u64, tcp_ns: u64 };
@@ -299,9 +328,8 @@ fn reach(io: std.Io, host: []const u8, port: u16) anyerror!Reached {
     var addrs: [ADDR_MAX]net.IpAddress = undefined;
     var n: u32 = 0;
     if (builtin.abi == .android) {
-        if (android_dns.resolve(host, port)) |a| {
-            addrs[0] = a;
-            n = 1;
+        if (android_dns.resolve(host, port, &addrs)) |got| {
+            n = @intCast(got);
         } else |_| {}
     } else {
         const hn = try net.HostName.init(host);
@@ -408,7 +436,140 @@ fn slow_last(addrs: []net.IpAddress, now: i96) void {
 const ConnectFn = *const fn (io: std.Io, address: net.IpAddress) anyerror!net.Stream;
 
 fn connect_ip(io: std.Io, address: net.IpAddress) anyerror!net.Stream {
-    return address.connect(io, .{ .mode = .stream });
+    if (builtin.os.tag == .windows) return address.connect(io, .{ .mode = .stream });
+    return connect_posix(address);
+}
+
+// std's connect takes a connect the network aborted (CONNABORTED: airplane mode switched on
+// mid-connect) or one the system won't let the app make (PERM: Android without network access)
+// for a programmer bug, a panic in a debug build. Both are a network the app can't use, so the
+// connect is made here and every errno it can give is an error of its own.
+fn connect_posix(address: net.IpAddress) anyerror!net.Stream {
+    const posix = std.posix;
+    const Sa = extern union { any: posix.sockaddr, in: posix.sockaddr.in, in6: posix.sockaddr.in6 };
+    var sa: Sa = undefined;
+    const len: posix.socklen_t = switch (address) {
+        .ip4 => |a| blk: {
+            sa.in = .{ .port = std.mem.nativeToBig(u16, a.port), .addr = @bitCast(a.bytes) };
+            break :blk @sizeOf(posix.sockaddr.in);
+        },
+        .ip6 => |a| blk: {
+            sa.in6 = .{
+                .port = std.mem.nativeToBig(u16, a.port),
+                .flowinfo = a.flow,
+                .addr = a.bytes,
+                .scope_id = a.interface.index,
+            };
+            break :blk @sizeOf(posix.sockaddr.in6);
+        },
+    };
+    const family: u32 = if (address == .ip4) posix.AF.INET else posix.AF.INET6;
+    const darwin = comptime builtin.os.tag.isDarwin();
+    const cloexec: u32 = if (darwin) 0 else posix.SOCK.CLOEXEC;
+    const rc = posix.system.socket(family, posix.SOCK.STREAM | cloexec, posix.IPPROTO.TCP);
+    if (posix.errno(rc) != .SUCCESS) return error.SystemResources;
+    const fd: posix.fd_t = @intCast(rc);
+    errdefer std.Io.Threaded.closeFd(fd);
+    if (darwin) _ = posix.system.fcntl(fd, posix.F.SETFD, @as(usize, posix.FD_CLOEXEC));
+    var interrupted = false;
+    while (true) {
+        const e = posix.errno(posix.system.connect(fd, &sa.any, len));
+        switch (e) {
+            .INTR => {
+                interrupted = true;
+                continue;
+            },
+            // Called again after a signal, the connect the first call began goes on: it is
+            // made already, or still on its way.
+            .ISCONN => if (interrupted) break,
+            .ALREADY, .INPROGRESS => if (interrupted) {
+                try wait_connected(fd);
+                break;
+            },
+            else => {},
+        }
+        if (connect_error(e)) |err| return err;
+        break;
+    }
+    return .{ .socket = .{ .handle = fd, .address = address } };
+}
+
+// Waits for a connect already on its way, then gives its outcome as connect would have.
+fn wait_connected(fd: std.posix.fd_t) ConnectError!void {
+    const posix = std.posix;
+    var pfd = [1]posix.pollfd{.{ .fd = fd, .events = posix.POLL.OUT, .revents = 0 }};
+    while (true) {
+        const e = posix.errno(posix.system.poll(&pfd, 1, -1));
+        if (e == .INTR) continue;
+        if (e != .SUCCESS) return error.Unexpected;
+        break;
+    }
+    var so_error: i32 = 0;
+    var n: posix.socklen_t = @sizeOf(i32);
+    const out: [*]u8 = @ptrCast(&so_error);
+    const opt = posix.system.getsockopt(fd, posix.SOL.SOCKET, posix.SO.ERROR, out, &n);
+    if (posix.errno(opt) != .SUCCESS) return error.Unexpected;
+    if (connect_error(@fromBackingInt(@intCast(so_error)))) |err| return err;
+}
+
+const ConnectError = error{
+    ConnectionRefused,
+    ConnectionResetByPeer,
+    ConnectionAborted,
+    ConnectionTimedOut,
+    HostUnreachable,
+    NetworkUnreachable,
+    NetworkDown,
+    PermissionDenied,
+    AccessDenied,
+    AddressUnavailable,
+    AddressFamilyUnsupported,
+    Unexpected,
+};
+
+// The error a connect's errno stands for; null when it connected.
+fn connect_error(e: std.posix.E) ?ConnectError {
+    return switch (e) {
+        .SUCCESS => null,
+        .CONNREFUSED => error.ConnectionRefused,
+        .CONNRESET => error.ConnectionResetByPeer,
+        .CONNABORTED => error.ConnectionAborted,
+        .TIMEDOUT => error.ConnectionTimedOut,
+        .HOSTUNREACH => error.HostUnreachable,
+        .NETUNREACH => error.NetworkUnreachable,
+        .NETDOWN => error.NetworkDown,
+        .PERM => error.PermissionDenied,
+        .ACCES => error.AccessDenied,
+        .ADDRNOTAVAIL => error.AddressUnavailable,
+        .AFNOSUPPORT => error.AddressFamilyUnsupported,
+        else => error.Unexpected,
+    };
+}
+
+test "every errno a connect gives is an error, none a panic" {
+    const t = std.testing;
+    try t.expectEqual(@as(?ConnectError, null), connect_error(.SUCCESS));
+    try t.expectEqual(@as(?ConnectError, error.ConnectionAborted), connect_error(.CONNABORTED));
+    try t.expectEqual(@as(?ConnectError, error.PermissionDenied), connect_error(.PERM));
+    try t.expectEqual(@as(?ConnectError, error.NetworkUnreachable), connect_error(.NETUNREACH));
+    try t.expectEqual(@as(?ConnectError, error.HostUnreachable), connect_error(.HOSTUNREACH));
+    try t.expectEqual(@as(?ConnectError, error.ConnectionTimedOut), connect_error(.TIMEDOUT));
+    try t.expectEqual(@as(?ConnectError, error.ConnectionRefused), connect_error(.CONNREFUSED));
+    try t.expectEqual(@as(?ConnectError, error.Unexpected), connect_error(.BADF));
+    try t.expectEqual(@as(?ConnectError, error.Unexpected), connect_error(.NOTSOCK));
+}
+
+test "the own connect reaches a listening port and is refused by a closed one" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const any = try net.IpAddress.parseIp4("127.0.0.1", 0);
+    var server = try any.listen(io, .{});
+    const port = server.socket.address.getPort();
+    const to = try net.IpAddress.parseIp4("127.0.0.1", port);
+    const s = try connect_posix(to);
+    s.close(io);
+    server.deinit(io);
+    try std.testing.expectError(error.ConnectionRefused, connect_posix(to));
 }
 
 // The connects of one race. Each attempt runs on a thread of its own; the race and every
@@ -880,4 +1041,43 @@ test "a connect moves on from an address that never answers or is refused, and a
     const c = try race(io, &.{ silent, up }, connect_staged);
     c.close(io);
     try testing.expect(now_ns(io) - t0 < STAGGER_NS);
+}
+
+test "every address a bionic lookup gives is kept in order, once each, so the race can move on" {
+    var in4a: [16]u8 = @splat(0);
+    in4a[4..8].* = .{ 104, 21, 64, 213 };
+    var in4b: [16]u8 = @splat(0);
+    in4b[4..8].* = .{ 172, 67, 136, 174 };
+    var in6: [28]u8 = @splat(0);
+    in6[8..24].* = .{ 0x26, 0x06, 0x47, 0, 0x30, 0x30, 0, 0, 0, 0, 0, 0, 0xac, 0x43, 0x88, 0xae };
+    const unix: [16]u8 = @splat(0);
+
+    var out: [ADDR_MAX]net.IpAddress = undefined;
+    var n: usize = 0;
+    for ([_]struct { fam: c_int, p: [*]const u8, len: usize }{
+        .{ .fam = 2, .p = &in4a, .len = in4a.len },
+        .{ .fam = 1, .p = &unix, .len = unix.len }, // AF_UNIX: not an address to dial
+        .{ .fam = 2, .p = &in4b, .len = in4b.len },
+        .{ .fam = 2, .p = &in4a, .len = in4a.len }, // the same address again
+        .{ .fam = 10, .p = &in6, .len = 20 }, // too short for sockaddr_in6: skipped
+        .{ .fam = 10, .p = &in6, .len = in6.len },
+    }) |e| {
+        if (sockaddr_ip(e.fam, e.p, e.len, 443)) |ip| n = add_unique(&out, n, ip);
+    }
+    try std.testing.expectEqual(@as(usize, 3), n);
+    try std.testing.expectEqualSlices(u8, &.{ 104, 21, 64, 213 }, &out[0].ip4.bytes);
+    try std.testing.expectEqualSlices(u8, &.{ 172, 67, 136, 174 }, &out[1].ip4.bytes);
+    try std.testing.expectEqual(@as(u16, 443), out[2].getPort());
+    try std.testing.expect(out[2] == .ip6);
+}
+
+test "a full address list takes no more" {
+    var out: [2]net.IpAddress = undefined;
+    var n: usize = 0;
+    for (0..4) |i| {
+        const ip: net.IpAddress = .{ .ip4 = .{ .bytes = .{ 10, 0, 0, @intCast(i) }, .port = 80 } };
+        n = add_unique(&out, n, ip);
+    }
+    try std.testing.expectEqual(@as(usize, 2), n);
+    try std.testing.expectEqual(@as(u8, 1), out[1].ip4.bytes[3]);
 }

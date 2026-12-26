@@ -23,6 +23,13 @@ const codegen = @import("../../modules/codegen/codegen.zig");
 const assert_eval = @import("../../net/assert_eval.zig");
 const body_type = @import("../../modules/response/body_type.zig");
 const body_view = @import("../../modules/response/body_view.zig");
+const watch = @import("../../modules/response/watch.zig");
+const watch_pop = @import("../../modules/response/watch_pop.zig");
+const watch_modal = @import("../../modules/response/watch_modal.zig");
+const watch_sheet = @import("../../modules/response/watch_sheet.zig");
+const watch_set = @import("../../modules/response/watch_set.zig");
+const meta_bar = @import("../../modules/response/meta_bar.zig");
+const ResponseSection = @import("../../modules/response/response_section.zig").ResponseSection;
 const headers_view = @import("../../modules/response/headers_view.zig");
 const import_dialog = @import("../../modules/collections/import_dialog.zig");
 const import_values = @import("../../modules/collections/import_values.zig");
@@ -86,6 +93,12 @@ fn chain(f: *Frame, app: *App) ?*Node {
     if (is_touch) env_screen.land(app); // before any dialog of the chain can return first
     if (is_touch) scope_screen.land(app);
     if (!is_touch) command_palette.warm(f, app);
+    // A phone's watch sheet stays up under the confirm its rows ask (Clear History, Stop).
+    if (is_touch and watch_sheet.is_open() and app.confirm.open) {
+        if (watch_sheet.view(f, app)) |sheet| if (confirm_dialog.view(f, app)) |c| {
+            return zigui.layers(&.{ sheet, c });
+        };
+    }
     if (confirm_dialog.view(f, app)) |n| return n;
     if (file_prompt.view(f, app)) |n| return n;
     if (alert_dialog.view(f, app)) |n| return n;
@@ -97,6 +110,8 @@ fn chain(f: *Frame, app: *App) ?*Node {
     if (save_request_dialog.view(f, app)) |n| return n;
     if (save_example_dialog.view(f, app)) |n| return n;
     if (share_image.view(f, app)) |n| return n;
+    if (watch_modal.view(f, app)) |n| return n;
+    if (is_touch) if (watch_sheet.view(f, app)) |n| return n;
     if (import_values.view(f, app)) |n| return n; // above the import dialog that led to it
     if (import_dialog.view(f, app)) |n| return n;
     if (export_dialog.view(f, app)) |n| return n;
@@ -172,11 +187,24 @@ fn menu_view(f: *Frame, app: *App) ?*Node {
             pull_down(f, app, headers_view.row_rect(i), resp_header_items())
         else
             action_sheet(f, app, "Header", null, resp_header_items()),
-        // Touch only: a tapped response value. The rect is the tap, where the editor put its caret.
-        .resp_pick => if (is_cupertino)
-            pull_down(f, app, app.resp_pick_rect, resp_pick_items())
+        // A clicked or tapped response value. The rect is where the editor put its caret.
+        .resp_pick => |off| if (is_cupertino)
+            pull_down(f, app, app.resp_pick_rect, resp_pick_items(f, app, off))
+        else if (is_touch)
+            action_sheet(f, app, "Value", null, resp_pick_items(f, app, off))
         else
-            action_sheet(f, app, "Value", null, resp_pick_items()),
+            menu(f, app, &app.resp_pick_rect, resp_pick_items(f, app, off)),
+        .resp_pick_unit => |off| if (is_cupertino)
+            pull_down(f, app, app.resp_pick_rect, unit_target_items(f, app, off))
+        else if (is_touch)
+            action_sheet(f, app, "Use as Unit For", null, unit_target_items(f, app, off))
+        else
+            menu(f, app, &app.resp_pick_rect, unit_target_items(f, app, off)),
+        // The response tabs that didn't fit the bar, under its "More" tab.
+        .resp_sections => menu(f, app, &meta_bar.more_rect, resp_section_items(f, app)),
+        // A watched value's card: its ... button.
+        // The bar's Watch chip: the popover of watched values (the desktop's).
+        .watch_pop => watch_pop.view(f, app),
         // Touch: the Code page's language row, as the method pill's picker.
         .code_lang => if (is_cupertino)
             pull_down(f, app, app.code_snippet.lang_rect, code_lang_items(f, app))
@@ -229,13 +257,120 @@ fn resp_header_items() []const MenuEntry {
     return &items;
 }
 
-fn resp_pick_items() []const MenuEntry {
-    const items = comptime [_]MenuEntry{
-        .{ .kind = .item, .id = "pick-assert", .label = "Add Assertion", .icon = .check_circle },
-        .{ .kind = .item, .id = "pick-copy-value", .label = "Copy Value", .icon = .copy },
-        .{ .kind = .item, .id = "pick-copy-path", .label = "Copy Path", .icon = .braces },
+// A picked value's actions. The desktop shows the path beside Copy Path, cut to fit.
+fn resp_pick_items(f: *Frame, app: *App, off: usize) []const MenuEntry {
+    const pick = body_view.picked(f.arena, app, off) orelse body_view.Picked{ .path = "", .unit = null };
+    const path = pick.path;
+    const hint = if (is_touch) "" else path_hint(f.arena, watch.body_path(path) orelse path);
+    const watched = watch.is_watched(app, path);
+    var items: std.ArrayList(MenuEntry) = .empty;
+    items.appendSlice(f.arena, &.{
+        .{ .id = "pick-copy-value", .label = "Copy Value", .icon = .copy },
+        .{ .id = "pick-copy-path", .label = "Copy Path", .icon = .braces, .shortcut = hint },
+        .{ .id = "pick-assert", .label = "Add Assertion", .icon = .check_circle },
+        .{
+            .id = "pick-watch",
+            .label = if (watched) "Stop Watching" else "Watch Value",
+            .icon = if (watched) .eye_slash else .eye,
+        },
+    }) catch return &.{};
+    unit_entries(f, app, pick, &items);
+    return items.items;
+}
+
+// Ids are static: a touch menu's pick lands after the frame that built it.
+fn unit_ids(comptime prefix: []const u8) [watch_set.MAX_WATCHES][]const u8 {
+    var out: [watch_set.MAX_WATCHES][]const u8 = undefined;
+    for (&out, 0..) |*id, i| id.* = prefix ++ std.fmt.comptimePrint("{d}", .{i});
+    return out;
+}
+const UNIT_USE_IDS = unit_ids("pick-unit-use:");
+const UNIT_CLEAR_IDS = unit_ids("pick-unit-clear:");
+const PICK_UNIT_MORE = "pick-unit-more";
+
+// Use as Unit and Clear Unit on a picked value. With more than one watch to choose from, Use
+// is one row: a submenu on the desktop, a second menu on a phone (its rows unit_target_items).
+fn unit_entries(f: *Frame, app: *App, pick: body_view.Picked, items: *std.ArrayList(MenuEntry)) void {
+    var buf: [2 * watch_set.MAX_WATCHES]watch.UnitItem = undefined;
+    const all = watch.menu_unit_items(app, pick.path, pick.unit, &buf);
+    var uses: usize = 0;
+    var first: usize = 0;
+    for (all) |u| if (u.kind == .use) {
+        if (uses == 0) first = u.watch;
+        uses += 1;
     };
-    return &items;
+    if (uses == 1) {
+        const name = path_hint(f.arena, watch.short_name(app, first));
+        const label = std.fmt.allocPrint(f.arena, "Use as Unit for {s}", .{name}) catch "";
+        if (label.len > 0) items.append(f.arena, .{
+            .id = UNIT_USE_IDS[first],
+            .label = label,
+            .icon = .pin,
+        }) catch {};
+    } else if (uses > 1) {
+        if (is_touch) {
+            items.append(f.arena, .{ .id = PICK_UNIT_MORE, .label = "Use as Unit\u{2026}", .icon = .pin }) catch {};
+        } else {
+            items.append(f.arena, unit_submenu(unit_targets(f, app, all))) catch {};
+        }
+    }
+    for (all) |u| if (u.kind == .clear) {
+        const name = path_hint(f.arena, watch.short_name(app, u.watch));
+        const label = std.fmt.allocPrint(f.arena, "Clear Unit for {s}", .{name}) catch continue;
+        items.append(f.arena, .{
+            .id = UNIT_CLEAR_IDS[u.watch],
+            .label = label,
+            .icon = .close_circle,
+        }) catch {};
+    };
+}
+
+// A submenu opens when its id is the menu's open path, which starts as "": an empty id would
+// fly out as the menu opens.
+const PICK_UNIT_FOR = "pick-unit-for";
+
+fn unit_submenu(children: []const MenuEntry) MenuEntry {
+    return .{
+        .kind = .submenu,
+        .id = PICK_UNIT_FOR,
+        .label = "Use as Unit For",
+        .icon = .pin,
+        .children = children,
+    };
+}
+
+test "the Use as Unit For submenu starts closed" {
+    const kids = [_]MenuEntry{.{ .id = "pick-unit-use:0", .label = "humidity" }};
+    const e = unit_submenu(&kids);
+    const fresh: zigui.MenuState = .{};
+    for (fresh.open_path) |p| try std.testing.expect(!std.mem.eql(u8, p, e.id));
+    try std.testing.expect(e.id.len > 0);
+}
+
+// The watches a picked value can be the unit of, by the names their chips show.
+fn unit_targets(f: *Frame, app: *App, all: []const watch.UnitItem) []const MenuEntry {
+    var out: std.ArrayList(MenuEntry) = .empty;
+    for (all) |u| if (u.kind == .use) {
+        out.append(f.arena, .{
+            .id = UNIT_USE_IDS[u.watch],
+            .label = path_hint(f.arena, watch.short_name(app, u.watch)),
+        }) catch {};
+    };
+    return out.items;
+}
+
+// A phone's second menu, from Use as Unit...: the watches to choose from.
+fn unit_target_items(f: *Frame, app: *App, off: usize) []const MenuEntry {
+    const pick = body_view.picked(f.arena, app, off) orelse return &.{};
+    var buf: [2 * watch_set.MAX_WATCHES]watch.UnitItem = undefined;
+    return unit_targets(f, app, watch.menu_unit_items(app, pick.path, pick.unit, &buf));
+}
+
+fn path_hint(a: std.mem.Allocator, path: []const u8) []const u8 {
+    const max = 22;
+    if (path.len <= max) return path;
+    const cut = watch_set.utf8_cut(path, max);
+    return std.fmt.allocPrint(a, "{s}\u{2026}", .{cut}) catch "";
 }
 
 // The response ... menu: save as example / copy / share as image /
@@ -249,8 +384,93 @@ fn resp_actions_items(f: *Frame, app: *App) []const MenuEntry {
     items.append(f.arena, .{ .kind = .item, .id = "resp-copy", .label = "Copy response", .icon = .copy }) catch {};
     items.append(f.arena, .{ .kind = .item, .id = "resp-share", .label = "Share as image", .icon = .image }) catch {};
     items.append(f.arena, .{ .kind = .separator }) catch {};
+    if (!is_touch) shed_view_items(f, app, &items);
+    if (!is_touch) shed_type_items(f, app, &items);
+    watch_actions(f, app, &items);
     items.append(f.arena, .{ .kind = .item, .id = "resp-clear", .label = "Clear response", .icon = .trash }) catch {};
     return items.toOwnedSlice(f.arena) catch &.{};
+}
+
+// The response tabs the bar had no room for.
+fn resp_section_items(f: *Frame, app: *App) []const MenuEntry {
+    const all = std.enums.values(ResponseSection);
+    var items: std.ArrayList(MenuEntry) = .empty;
+    for (all, 0..) |sec, i| {
+        if (meta_bar.shown.tab[i]) continue;
+        items.append(f.arena, .{
+            .kind = .radio,
+            .id = @tagName(sec),
+            .label = sec.label(),
+            .checked = app.response_section == sec,
+        }) catch {};
+    }
+    return items.toOwnedSlice(f.arena) catch &.{};
+}
+
+// Preview and Raw, when a narrow bar gave up its toggle for them.
+fn shed_view_items(f: *Frame, app: *App, items: *std.ArrayList(MenuEntry)) void {
+    if (meta_bar.shown.view_toggle) return;
+    const raw = app.response_view == .raw;
+    const views = [_]MenuEntry{
+        .{ .kind = .radio, .id = "resp-view-preview", .label = "Preview", .checked = !raw },
+        .{ .kind = .radio, .id = "resp-view-raw", .label = "Raw", .checked = raw },
+    };
+    items.appendSlice(f.arena, &views) catch {};
+    items.append(f.arena, .{ .kind = .separator }) catch {};
+}
+
+// The body type, when a narrow bar gave up its select: the select's own choices, as a
+// submenu. Ids are static: the menu's frame is gone by the time one is picked.
+const TYPE_PREFIX = "resp-type:";
+const type_ids = blk: {
+    var out: [body_type.labels.len][]const u8 = undefined;
+    for (body_type.labels, 0..) |l, i| out[i] = TYPE_PREFIX ++ l;
+    break :blk out;
+};
+
+fn shed_type_items(f: *Frame, app: *App, items: *std.ArrayList(MenuEntry)) void {
+    if (meta_bar.shown.type_select) return;
+    const r = active_response(app) orelse return;
+    const cur = app.response_body_type orelse body_type.current(r);
+    var kids: [body_type.labels.len]MenuEntry = undefined;
+    for (body_type.labels, 0..) |l, i| kids[i] = .{
+        .kind = .radio,
+        .id = type_ids[i],
+        .label = l,
+        .icon = body_type.icon(l),
+        .checked = std.mem.eql(u8, l, cur),
+    };
+    const children = f.arena.dupe(MenuEntry, &kids) catch return;
+    items.append(f.arena, .{
+        .kind = .submenu,
+        .id = "resp-body-type", // an empty id would count as the open submenu from the first frame
+        .label = "Body Type",
+        .icon = body_type.icon(cur),
+        .children = children,
+    }) catch {};
+    items.append(f.arena, .{ .kind = .separator }) catch {};
+}
+
+// A phone has no response bar for the Watch controls, and a narrow desktop bar gives them up:
+// they sit in this menu.
+fn watch_actions(f: *Frame, app: *App, items: *std.ArrayList(MenuEntry)) void {
+    const s = watch.active(app) orelse return;
+    if (s.count == 0) return;
+    if (!s.off) items.append(f.arena, if (s.hidden) .{
+        .id = "resp-watch-show",
+        .label = "Show Watched Values",
+        .icon = .eye,
+    } else .{
+        .id = "resp-watch-hide",
+        .label = "Hide Watched Values",
+        .icon = .eye_slash,
+    }) catch {};
+    items.append(f.arena, .{
+        .id = "resp-watch-toggle",
+        .label = if (s.off) "Turn Watching On" else "Turn Watching Off",
+        .icon = if (s.off) .eye else .eye_slash,
+    }) catch {};
+    items.append(f.arena, .{ .kind = .separator }) catch {};
 }
 
 fn menu(f: *Frame, app: *App, rect: *[4]f32, items: []const MenuEntry) *Node {
@@ -397,11 +617,29 @@ fn on_select(app: *App, id: []const u8) void {
         return;
     }
 
+    if (which == .resp_pick_unit) {
+        const off = which.resp_pick_unit;
+        for (UNIT_USE_IDS, 0..) |u, i| if (std.mem.eql(u8, id, u)) return body_view.pick_unit(app, off, i);
+        return;
+    }
+
     if (which == .resp_pick) {
         const off = which.resp_pick;
         if (std.mem.eql(u8, id, "pick-assert")) return body_view.pick_action(app, off, .assert);
         if (std.mem.eql(u8, id, "pick-copy-value")) return body_view.pick_action(app, off, .copy_value);
         if (std.mem.eql(u8, id, "pick-copy-path")) return body_view.pick_action(app, off, .copy_path);
+        if (std.mem.eql(u8, id, "pick-watch")) return body_view.pick_action(app, off, .watch);
+        if (std.mem.eql(u8, id, PICK_UNIT_MORE)) return open(app, .{ .resp_pick_unit = off });
+        for (UNIT_USE_IDS, 0..) |u, i| if (std.mem.eql(u8, id, u)) return body_view.pick_unit(app, off, i);
+        for (UNIT_CLEAR_IDS, 0..) |u, i| if (std.mem.eql(u8, id, u)) return watch.clear_unit(app, i);
+        return;
+    }
+
+    if (which == .resp_sections) {
+        const all = std.enums.values(ResponseSection);
+        for (all) |sec| if (std.mem.eql(u8, id, @tagName(sec))) {
+            app.response_section = sec;
+        };
         return;
     }
 
@@ -421,6 +659,17 @@ fn on_select(app: *App, id: []const u8) void {
             return;
         }
         if (std.mem.eql(u8, id, "resp-share")) return share_image.open(app);
+        if (std.mem.eql(u8, id, "resp-watch-show")) return watch.show(app);
+        if (std.mem.startsWith(u8, id, TYPE_PREFIX)) {
+            for (body_type.labels) |l| if (std.mem.eql(u8, id[TYPE_PREFIX.len..], l)) {
+                app.response_body_type = l; // the static label, as the select sets it
+            };
+            return;
+        }
+        if (std.mem.eql(u8, id, "resp-view-preview")) app.response_view = .preview;
+        if (std.mem.eql(u8, id, "resp-view-raw")) app.response_view = .raw;
+        if (std.mem.eql(u8, id, "resp-watch-hide")) return watch.hide(app);
+        if (std.mem.eql(u8, id, "resp-watch-toggle")) return watch.toggle_request(app);
         if (std.mem.eql(u8, id, "resp-clear")) {
             return kept.clear_active(app);
         }
@@ -602,6 +851,15 @@ pub fn open_resp_header(app: *App, index: usize) void {
 
 pub fn open_resp_pick(app: *App, offset: usize) void {
     open(app, .{ .resp_pick = offset });
+}
+
+pub fn open_resp_sections(app: *App) void {
+    open(app, .resp_sections);
+}
+
+pub fn open_watch_pop(app: *App) void {
+    watch_pop.reset();
+    open(app, .watch_pop);
 }
 
 pub fn open_resp_actions(app: *App) void {

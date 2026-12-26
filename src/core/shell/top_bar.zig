@@ -13,6 +13,7 @@ const sync_mod = @import("../../modules/sync/sync.zig");
 const branch_picker = @import("../../modules/sync/branch_picker.zig");
 const git_job = @import("../../modules/sync/git_job.zig");
 const fonts = @import("../theme/fonts.zig");
+const color_maps = @import("../theme/color_maps.zig");
 
 const SEARCH_W: f32 = 260;
 const SEARCH_H: f32 = 28;
@@ -139,6 +140,14 @@ fn sync_chip(f: *Frame, app: *App) *Node {
     var kids: std.ArrayList(*Node) = .empty;
     kids.append(f.arena, zigui.icon(icon, .{ .size = 14, .color = t.muted_foreground })) catch {};
     kids.append(f.arena, zigui.text(label, .{ .size = 13, .weight = .medium, .truncate = true, .color = t.muted_foreground })) catch {};
+    const warn = !busy and (if (cloud) |c| c.warn else false);
+    if (warn) kids.append(f.arena, zigui.col(.{
+        .width = 7,
+        .height = 7,
+        .radius = 4,
+        .shrink = 0,
+        .bg = color_maps.warn(t),
+    }, &.{})) catch {};
     return zigui.row(.{
         .gap = .sm,
         .cross = .center,

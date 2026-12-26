@@ -19,6 +19,8 @@ const client_certs_store = @import("../store/client_certs_store.zig");
 const history_store = @import("../store/history_store.zig");
 const response_store = @import("../store/response_store.zig");
 const kept = @import("../modules/response/kept.zig");
+const watch = @import("../modules/response/watch.zig");
+const watch_extract = @import("../modules/response/watch_extract.zig");
 const history = @import("../history.zig");
 const client_cert = @import("http/client_cert.zig");
 const sse = @import("sse.zig");
@@ -86,6 +88,9 @@ const SendSlot = struct {
     hist_method: model.Method = .GET,
     gql_transport: model.GraphQL.SubTransport = .graphql_transport_ws, // subscription transport (req-arena lifetime)
     gql_conn_init: []const u8 = "", // resolved connection_init payload (req-arena lifetime)
+    // The watched paths of the request (captured in start()), read by the worker from the
+    // body it holds, so the landing records values and the UI thread never parses the body.
+    watch_job: watch.Job = .{},
     // Set by the worker for poll():
     result: ?*model.ResponseRecord = null,
     arena: ?*std.heap.ArenaAllocator = null,
@@ -428,6 +433,7 @@ pub fn start(app: *App) void {
     slot.cancel.reset();
     cookies.jar().enabled = app.settings.send_cookies; // set before the worker reads the jar
     copy(&slot.rid_buf, &slot.rid_len, rid);
+    watch.capture(app, rid, &slot.watch_job);
     slot.result = null;
     slot.arena = null;
     slot.one_shot = true;
@@ -1074,6 +1080,10 @@ fn worker(slot: *SendSlot) void {
         std.log.err("send: {s} failed: {s}", .{ host, @errorName(err) });
         break :blk error_record(a, err, slot.built.url);
     };
+    if (slot.result) |rec| {
+        if (rec.status_code == 0) watch_extract.no_response(&slot.watch_job);
+        if (rec.status_code != 0) watch_extract.run(&slot.watch_job, gpa, rec.body_text);
+    }
     slot.arena = arena;
     free_req_arena(slot, gpa); // request bytes are on the wire; the request arena is done
     finish(slot);
@@ -1216,6 +1226,7 @@ pub fn poll(app: *App) void {
             // send whose assertions failed is kept as failed. A tab closed mid-send ran none.
             record_history(app, s, status, net_ms, if (landed) rec.tests else &.{});
             if (landed) kept.landed(app, s.ws(), s.rid(), rec); // with its checks, as the tab shows it
+            if (landed) watch.landed(app, s.ws(), s.rid(), &s.watch_job, s.sent_at);
         } else if (s.arena) |ar| {
             ar.deinit();
             app.sys.gpa.destroy(ar);
@@ -1223,6 +1234,7 @@ pub fn poll(app: *App) void {
         free_script_arena(s, app.sys.gpa);
         s.result = null;
         s.arena = null;
+        s.watch_job.count = 0; // the next send captures its own
         s.cancel.reset();
         s.one_shot = false;
         s.let_go = false;

@@ -30,6 +30,7 @@ pub const Settings = struct {
     send_cookies: bool = true,
     // Each request's last response, sealed on this device so it is there after a restart.
     keep_responses: bool = true,
+    watch_values: bool = true,
     scripts_enabled: bool = true,
     scripts_timeout_ms: u32 = 5000,
     scripts_halt_on_error: bool = false,
@@ -92,6 +93,7 @@ fn decode(doc: ast.Doc) Settings {
     if (doc.root.get_bool("ssl_verify")) |b| s.ssl_verify = b;
     if (doc.root.get_bool("send_cookies")) |b| s.send_cookies = b;
     if (doc.root.get_bool("keep_responses")) |b| s.keep_responses = b;
+    if (doc.root.get_bool("watch_values")) |b| s.watch_values = b;
     if (doc.root.get_bool("scripts_enabled")) |b| s.scripts_enabled = b;
     if (doc.root.get_int("scripts_timeout_ms")) |n| s.scripts_timeout_ms = clamp_u32(n);
     if (doc.root.get_bool("scripts_halt_on_error")) |b| s.scripts_halt_on_error = b;
@@ -132,6 +134,7 @@ fn save_impl(sys: Sys, s: Settings) !void {
     try w.boolean("ssl_verify", s.ssl_verify);
     try w.boolean("send_cookies", s.send_cookies);
     try w.boolean("keep_responses", s.keep_responses);
+    try w.boolean("watch_values", s.watch_values);
     try w.boolean("scripts_enabled", s.scripts_enabled);
     try w.int("scripts_timeout_ms", @intCast(s.scripts_timeout_ms));
     try w.boolean("scripts_halt_on_error", s.scripts_halt_on_error);

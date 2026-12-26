@@ -8,8 +8,9 @@ const find = @import("../../core/widget/find.zig");
 const Editors = @import("../request/Editors.zig");
 const model = @import("../../model/root.zig");
 
-const builtin = @import("builtin");
 const overlay = @import("../../core/shell/overlay.zig");
+const watch = @import("watch.zig");
+const watch_set = @import("watch_set.zig");
 const fonts = @import("../../core/theme/fonts.zig");
 const MONO = fonts.mono;
 
@@ -18,9 +19,8 @@ fn focus_resp(app: *App) void {
 }
 
 // Read-only code view of the response body. `spans` colours the body (JSON/XML on Preview); pass an
-// empty slice for plain Raw text. When `pickable` (JSON Preview), a click on a value adds an
-// assertion for it (path == value) on the desktop; on touch a tap opens a menu for it (add the
-// assertion, copy the value or its path).
+// empty slice for plain Raw text. When `pickable` (JSON Preview), a click or a tap on a value
+// opens a menu for it at the caret: copy the value or its path, add an assertion, watch it.
 pub fn view(f: *Frame, app: *App, spans: ?ta.SpanFn, pickable: bool) *Node {
     const ed = zigui.textarea(&app.editors.resp, .{
         .label = "Response body",
@@ -37,11 +37,9 @@ pub fn view(f: *Frame, app: *App, spans: ?ta.SpanFn, pickable: bool) *Node {
         .active_match = find.active_for(app, .resp),
         .font_family = MONO,
         .on_focus = zigui.on(App, focus_resp),
-        // Touch: a tap on a value asks what to do with it (a menu at the tap); the desktop's
-        // click adds the assertion at once, as its hover band promises.
-        .on_pick = if (!pickable) null else if (is_touch) on_touch_pick else on_pick_value,
+        .on_pick = if (pickable) on_pick_value else null,
         .hover_span_fn = if (pickable) hover_span else null,
-        .caret_out = if (is_touch) &app.resp_pick_rect else null,
+        .caret_out = &app.resp_pick_rect,
     });
     const note = cut_note(app);
     if (find.editor_bar(f, app, .resp)) |b| {
@@ -67,28 +65,78 @@ fn cut_note(app: *App) ?*Node {
     return zigui.row(.{ .cross = .center, .pad = .{ .px = 12 }, .height = 30, .shrink = 0 }, &.{t});
 }
 
-// A fresh click in the JSON view: if a value spans the clicked byte, append `res.body.<path> == value`
-// and jump to the Assert tab. ctx is the App (zigui.textarea sets it). Runs as a mouse thunk, so it
-// only touches app state (no frame-ctx calls).
+// A click or tap in the JSON view: on a value, its menu opens. ctx is the App (zigui.textarea
+// sets it). Runs as a pointer thunk, so it only touches app state (no frame-ctx calls).
 fn on_pick_value(ctx: ?*anyopaque, offset: usize) void {
-    const app: *App = @ptrCast(@alignCast(ctx orelse return));
-    pick_action(app, offset, .assert);
-}
-
-const is_touch = builtin.abi.isAndroid() or builtin.os.tag == .ios;
-
-fn on_touch_pick(ctx: ?*anyopaque, offset: usize) void {
     const app: *App = @ptrCast(@alignCast(ctx orelse return));
     const text = app.editors.resp.buf.slice();
     if (offset >= text.len) return;
     var arena = std.heap.ArenaAllocator.init(app.sys.gpa);
     defer arena.deinit();
     // Only a value opens the menu; a tap on punctuation or a key does nothing.
-    if (pick_at(arena.allocator(), text, offset) == null) return;
+    const hit = pick_at(arena.allocator(), text, offset) orelse return;
+    remember(app.editors.resp_rev, offset, hit);
     overlay.open_resp_pick(app, offset);
 }
 
-pub const PickAction = enum { assert, copy_value, copy_path };
+// The open menu's value path, found once when it opened (the menu is built every frame, and
+// the walk to a value deep in a large body is not free). Keyed by the response's revision and
+// the byte, as the hover cache is.
+var menu_rev: u64 = std.math.maxInt(u64);
+var menu_off: usize = 0;
+var menu_path_buf: [1024]u8 = undefined;
+var menu_path_len: usize = 0;
+var menu_unit_buf: [watch_set.UNIT_MAX]u8 = undefined;
+var menu_unit_len: ?usize = null;
+
+fn remember(rev: u64, offset: usize, hit: Hit) void {
+    const path = hit.path;
+    std.debug.assert(path.len > 0);
+    if (path.len > menu_path_buf.len) {
+        menu_rev = std.math.maxInt(u64); // too long to keep: found again when asked
+        return;
+    }
+    @memcpy(menu_path_buf[0..path.len], path);
+    menu_path_len = path.len;
+    menu_unit_len = null;
+    if (hit.unit) |u| {
+        std.debug.assert(u.len <= menu_unit_buf.len);
+        @memcpy(menu_unit_buf[0..u.len], u);
+        menu_unit_len = u.len;
+    }
+    menu_rev = rev;
+    menu_off = offset;
+}
+
+pub const PickAction = enum { assert, copy_value, copy_path, watch };
+
+pub const Picked = struct { path: []const u8, unit: ?[]const u8 };
+
+// The assertion path of the value at `offset` ("res.body.a[0]"), for the menu's labels, and
+// its text when it is a string that would pass as a unit.
+pub fn picked(a: std.mem.Allocator, app: *App, offset: usize) ?Picked {
+    const rev = app.editors.resp_rev;
+    if (rev == menu_rev and offset == menu_off) {
+        const unit = if (menu_unit_len) |n| menu_unit_buf[0..n] else null;
+        return .{ .path = menu_path_buf[0..menu_path_len], .unit = unit };
+    }
+    const text = app.editors.resp.buf.slice();
+    if (offset >= text.len) return null;
+    const hit = pick_at(a, text, offset) orelse return null;
+    std.debug.assert(hit.path.len > 0);
+    remember(rev, offset, hit);
+    return .{ .path = hit.path, .unit = hit.unit };
+}
+
+// Use as Unit: the string at `offset` becomes watch `i`'s unit, read from its path from now on.
+pub fn pick_unit(app: *App, offset: usize, i: usize) void {
+    const text = app.editors.resp.buf.slice();
+    if (offset >= text.len) return;
+    var arena = std.heap.ArenaAllocator.init(app.sys.gpa);
+    defer arena.deinit();
+    const hit = pick_at(arena.allocator(), text, offset) orelse return;
+    watch.use_unit(app, i, hit.path, hit.unit orelse return);
+}
 
 // What a tapped or clicked value is used for: an assertion on it, or its value or path copied.
 pub fn pick_action(app: *App, offset: usize, what: PickAction) void {
@@ -107,6 +155,11 @@ pub fn pick_action(app: *App, offset: usize, what: PickAction) void {
             zigui.set_clipboard(hit.path);
             return app.toast("Path copied", .success);
         },
+        .watch => return watch.toggle_value(app, .{
+            .path = hit.path,
+            .value = hit.value,
+            .number = is_number(hit.raw),
+        }),
     }
     const set = &app.editors.assert_set;
     if (set.count >= set.rows.len) return app.toast("Assert table is full", .destructive);
@@ -157,7 +210,13 @@ fn value_at(app: *App, offset: usize) ?[2]u32 {
     };
 }
 
-const Hit = struct { path: []const u8, value: []const u8 };
+const Hit = struct { path: []const u8, value: []const u8, raw: []const u8, unit: ?[]const u8 };
+
+// A raw scalar that JSON writes as a number (not a string, true, false or null).
+fn is_number(raw: []const u8) bool {
+    std.debug.assert(raw.len > 0);
+    return raw[0] == '-' or std.ascii.isDigit(raw[0]);
+}
 
 // Find the scalar JSON value whose token spans `offset` in the pretty-printed body, and its path
 // (res.body.a.b[0]...). A small position-tracking walk, since std.json gives no byte spans. The
@@ -174,7 +233,15 @@ fn pick_at(a: std.mem.Allocator, text: []const u8, offset: usize) ?Hit {
     };
     std.debug.assert(w.found_depth <= PICK_DEPTH);
     std.debug.assert(v.len > 0);
-    return .{ .path = path.items, .value = scalar_value(a, v) };
+    return .{ .path = path.items, .value = scalar_value(a, v), .raw = v, .unit = raw_unit(a, v) };
+}
+
+// A raw JSON string's text when it would pass as a unit; not a number or any other scalar.
+fn raw_unit(a: std.mem.Allocator, raw: []const u8) ?[]const u8 {
+    std.debug.assert(raw.len > 0);
+    if (raw[0] != '"') return null;
+    const s = std.json.parseFromSliceLeaky([]const u8, a, raw, .{}) catch return null;
+    return watch_set.unit_text(s);
 }
 
 // Nesting a click looks through: deeper than this the walk gives up rather than run the stack
@@ -336,6 +403,29 @@ test "pick_at: resolves the value + path under a byte offset" {
     // offset on a key, not a value: no hit
     const at_key = std.mem.indexOf(u8, text, "\"name\"").? + 1;
     try testing.expect(pick_at(a, text, at_key) == null);
+}
+
+test "a picked string offers itself as a unit; a number or a string that isn't one doesn't" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text =
+        \\{ "t": 21, "u": " \u00b0C ", "pct": "%", "s": "a\nb", "long": "kilowatthours", "q": "12", "kw": "kW" }
+    ;
+    const at = struct {
+        fn f(al: std.mem.Allocator, body: []const u8, key: []const u8) ?[]const u8 {
+            const k = std.mem.indexOf(u8, body, key).?;
+            const v = std.mem.indexOfScalarPos(u8, body, k + key.len, ':').? + 2;
+            return pick_at(al, body, v).?.unit;
+        }
+    }.f;
+    try testing.expectEqualStrings("°C", at(a, text, "\"u\"").?);
+    try testing.expectEqualStrings("%", at(a, text, "\"pct\"").?);
+    try testing.expectEqualStrings("kW", at(a, text, "\"kw\"").?);
+    try testing.expect(at(a, text, "\"q\"") == null); // a string of digits reads as a number
+    try testing.expect(at(a, text, "\"t\"") == null);
+    try testing.expect(at(a, text, "\"s\"") == null);
+    try testing.expect(at(a, text, "\"long\"") == null);
 }
 
 // A click deep inside a body of a hundred thousand open brackets gives up at PICK_DEPTH instead of

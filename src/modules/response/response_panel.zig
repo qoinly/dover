@@ -22,6 +22,10 @@ const console_view = @import("console_view.zig");
 const tests_view = @import("tests_view.zig");
 const touch_list = @import("touch_list.zig");
 const sse_view = @import("sse_view.zig");
+const watch = @import("watch.zig");
+const watch_text = @import("watch_text.zig");
+const watch_ui = @import("watch_ui.zig");
+const watch_sheet = @import("watch_sheet.zig");
 
 // The lower response pane: a titleless placeholder until a request has run (the resize
 // handle above is the only divider), then the meta bar over the active section.
@@ -174,16 +178,177 @@ fn mobile_stats(f: *Frame, app: *App, resp: *const model.ResponseRecord) *Node {
     if (resp.tests.len > 0) kids.append(f.arena, tests_chip(f, app, resp, fill)) catch {};
     kids.append(f.arena, chip(f, .clock, format.duration(f.arena, resp.duration_ms), t.foreground, plain, false)) catch {};
     kids.append(f.arena, chip(f, .download, format.size(f.arena, resp.size_bytes), t.foreground, plain, false)) catch {};
+    const dur = format.duration(f.arena, resp.duration_ms);
+    const size = format.size(f.arena, resp.size_bytes);
+    var used = text_chip_w(f, status, false, true) + text_chip_w(f, dur, true, false);
+    used += text_chip_w(f, size, true, false);
+    if (resp.tests.len > 0) used += text_chip_w(f, "8 failed", true, true);
+    used += 8 * @as(f32, @floatFromInt(kids.items.len)); // the gaps
+    if (watch_chip(f, app, used, fill)) |w| kids.append(f.arena, w) catch {};
     // Wraps: a long status ("204 No Content") beside a failed-checks chip leaves no room on a
     // narrow phone, and a chip cut at the edge would hide the size. Fixed chrome over a growing
     // section: shrink 0, or a tall list's pressure squeezes it.
+    return chip_row(kids.toOwnedSlice(f.arena) catch &.{});
+}
+
+// The chips' row: the tab bar's 16 margins on both sides, and each line of chips spread to fill
+// it with equal gaps, so the row ends where the tabs below it end.
+fn chip_row(chips: []const *Node) *Node {
+    std.debug.assert(chips.len > 0);
     return zigui.row(.{
         .pad = .{ .px = 16 },
         .gap = .{ .px = 8 },
         .cross = .center,
         .wrap = true,
         .shrink = 0,
-    }, kids.toOwnedSlice(f.arena) catch &.{});
+        .name = "resp-chips",
+    }, chips);
+}
+
+// The watched values, after the status chips: the first value's name and its change, or how
+// many watch and how many moved. Short of room it says less ("+220k"), and only then wraps to
+// a line of its own; the other chips are never cut. A tap opens the sheet.
+fn watch_chip(f: *Frame, app: *App, used: f32, fill: zigui.Rgba) ?*Node {
+    const s = watch.active(app) orelse return null;
+    if (s.count == 0 or s.off or s.hidden) return null;
+    const info = watch_text.chip_info(s);
+    const a = f.arena;
+    const full = chip_words(a, info, false);
+    const short = chip_words(a, info, true);
+    // The room the row has left on its first line, after the chips before this one.
+    const room = f.size.width - 32 - used;
+    const m: ChipMeasure = .{ .ctx = f, .width = frame_text_width };
+    const words = pick_words(m, full, short, info.count, room);
+    return watch_chip_node(f.arena, f.theme, words, fill, app);
+}
+
+// `unit` is spoken after a number's change; the chip doesn't draw it.
+const ChipWords = struct { name: []const u8, mark: watch_text.Mark, unit: []const u8 = "" };
+
+fn chip_words(a: std.mem.Allocator, info: watch_text.ChipInfo, short: bool) ChipWords {
+    if (info.count > 1) {
+        const name = if (short)
+            std.fmt.allocPrint(a, "{d} watched", .{info.count}) catch ""
+        else
+            std.fmt.allocPrint(a, "{d} watched \u{00b7}", .{info.count}) catch "";
+        if (short) return .{ .name = name, .mark = .{ .text = "", .tone = .muted } };
+        if (info.present == 0) {
+            return .{ .name = name, .mark = .{ .text = "none in this response", .tone = .muted } };
+        }
+        const none: watch_text.Mark = .{ .text = "none changed", .tone = .muted };
+        if (info.changed == 0) return .{ .name = name, .mark = none };
+        const moved = std.fmt.allocPrint(a, "{d} changed", .{info.changed}) catch "";
+        return .{ .name = name, .mark = .{ .text = moved, .tone = .moved } };
+    }
+    var m = watch_text.mark_of(a, info.first_step);
+    if (short) if (info.first_step) |st| if (st.change) |c| if (c.sign() != 0) {
+        m.text = watch_text.compact_signed(a, c);
+    };
+    if (m.text.len == 0) if (info.first_step) |st| {
+        m.text = st.entry.state.words(); // a send with no value says so, muted
+    };
+    const unit = watch_text.mark_unit(m, info.first_unit);
+    return .{ .name = if (short) "" else info.first, .mark = m, .unit = unit };
+}
+
+// The full words when they fit the room left on the line; else, for one value that moved, the
+// short ones ("+220k") when those fit; else the full words, which wrap to a line of their own.
+fn pick_words(m: ChipMeasure, full: ChipWords, short: ChipWords, count: u8, room: f32) ChipWords {
+    if (watch_chip_width(m, full) <= room) return full;
+    const has_short = short.name.len == 0 and short.mark.tone != .muted and count == 1;
+    if (has_short and watch_chip_width(m, short) <= room) return short;
+    return full;
+}
+
+// Text measured as the chips draw it: the frame's metrics, or a test's stand-in.
+const ChipMeasure = struct {
+    ctx: ?*const anyopaque,
+    width: *const fn (ctx: ?*const anyopaque, s: []const u8, o: zigui.TextOpts) f32,
+};
+
+fn frame_text_width(ctx: ?*const anyopaque, s: []const u8, o: zigui.TextOpts) f32 {
+    const f: *const Frame = @ptrCast(@alignCast(ctx.?));
+    return f.text_width(s, o);
+}
+
+const MARK_ICON: f32 = 14; // watch_ui.mark's arrow at size 14
+const MARK_GAP: f32 = 2; // and the gap after it
+
+// The watch chip's width, from the same parts watch_chip_node lays out: the padding, the eye,
+// the name, the change (an arrow and figures in the mono face, or words), and the gaps between.
+fn watch_chip_width(m: ChipMeasure, w: ChipWords) f32 {
+    var width: f32 = 24 + CHIP_ICON; // the padding and the eye
+    if (w.name.len > 0) {
+        width += 6 + m.width(m.ctx, w.name, .{ .size = 14, .weight = .semi_bold });
+    }
+    if (w.mark.text.len > 0) {
+        const figure_tone = w.mark.tone == .up or w.mark.tone == .down;
+        const font = if (figure_tone) fonts.mono else "";
+        width += 6 + m.width(m.ctx, w.mark.text, .{ .size = 14, .font_family = font });
+        if (figure_tone) width += MARK_ICON + MARK_GAP;
+    }
+    return width;
+}
+
+// A status chip's width, as chip() lays it out: the padding, the icon and its gap, the text.
+fn text_chip_w(f: *Frame, text: []const u8, icon: bool, strong: bool) f32 {
+    var o: zigui.TextOpts = .{ .size = 14, .weight = if (is_cupertino) .normal else .medium };
+    if (strong) o.weight = .semi_bold;
+    const w = 24 + f.text_width(text, o);
+    return if (icon) w + CHIP_ICON + 6 else w;
+}
+
+// "Watched values, amount.value +220,000.00", and no double space when the name is left out.
+fn spoken_label(a: std.mem.Allocator, w: ChipWords) []const u8 {
+    const lead = "Watched values";
+    const sep: []const u8 = if (w.unit.len > 0) " " else "";
+    const mark = std.fmt.allocPrint(a, "{s}{s}{s}", .{ w.mark.text, sep, w.unit }) catch w.mark.text;
+    if (w.name.len == 0) return std.fmt.allocPrint(a, lead ++ ", {s}", .{mark}) catch lead;
+    if (w.mark.text.len == 0) return std.fmt.allocPrint(a, lead ++ ", {s}", .{w.name}) catch lead;
+    return std.fmt.allocPrint(a, lead ++ ", {s} {s}", .{ w.name, mark }) catch lead;
+}
+
+fn open_watch_sheet(app: *App) void {
+    watch_sheet.open(app);
+}
+
+fn watch_chip_node(
+    a: std.mem.Allocator,
+    t: *const zigui.Theme,
+    w: ChipWords,
+    fill: zigui.Rgba,
+    app: ?*App,
+) *Node {
+    const accent = color_maps.warn(t);
+    var kids: std.ArrayList(*Node) = .empty;
+    kids.append(a, zigui.icon(.eye, .{ .size = CHIP_ICON, .color = accent })) catch {};
+    if (w.name.len > 0) kids.append(a, zigui.text(w.name, .{
+        .size = 14,
+        .weight = .semi_bold,
+        .color = t.foreground,
+    })) catch {};
+    if (w.mark.text.len > 0) kids.append(a, watch_ui.mark(a, t, w.mark, 14)) catch {};
+    const spoken = spoken_label(a, w);
+    return zigui.row(.{
+        .height = CHIP_H,
+        .cross = .center,
+        .gap = .{ .px = 6 },
+        .pad = .{ .px = 12 },
+        .radius = CHIP_RADIUS,
+        .bg = zigui.mix(fill, accent, 0.08),
+        .border = zigui.mix(fill, accent, 0.45),
+        .border_width = 1,
+        .shrink = 0,
+        .grow = 1,
+        .justify = .center,
+        .on_click = if (app != null) zigui.on(App, open_watch_sheet) else null,
+        .click_ctx = app,
+        .semantics = if (zigui.semantics.building())
+            &.{ .label = spoken, .role = .button }
+        else
+            null,
+        .name = "watch-chip",
+    }, kids.items);
 }
 
 // The checks' outcome beside the status, in green or red, opening the Tests section.
@@ -209,6 +374,8 @@ fn tests_chip(f: *Frame, app: *App, resp: *const model.ResponseRecord, fill: zig
         .radius = CHIP_RADIUS,
         .bg = tint,
         .shrink = 0,
+        .grow = 1,
+        .justify = .center,
         .on_click = zigui.on(App, show_tests),
         .click_ctx = app,
         .semantics = spoken,
@@ -272,6 +439,8 @@ fn chip(f: *Frame, ic: ?zigui.Icon, s: []const u8, fg: zigui.Rgba, bg: zigui.Rgb
         .border = if (strong) bg else f.theme.border,
         .border_width = CHIP_OUTLINE,
         .shrink = 0,
+        .grow = 1,
+        .justify = .center,
     }, f.arena.dupe(*Node, kids[0..n]) catch &.{});
 }
 
@@ -501,6 +670,81 @@ test "the phone's response tabs are tabs in a tab bar, the shown section selecte
     try std.testing.expect(s.elements[2].role == .tab);
     try std.testing.expectEqual(@as(u16, 0), s.elements[2].parent);
     try std.testing.expect(s.elements[2].flags.selected);
+}
+
+// The layout test's own text width (0.55 of the size per byte), to compare with what it lays out.
+fn approx_width(_: ?*const anyopaque, s: []const u8, o: zigui.TextOpts) f32 {
+    return @as(f32, @floatFromInt(s.len)) * o.size * 0.55;
+}
+
+test "the watch chip's width is the width the row lays it out at" {
+    const m: ChipMeasure = .{ .ctx = null, .width = approx_width };
+    const cases = [_]ChipWords{
+        .{ .name = "amount.value", .mark = .{ .text = "-400,000.00", .tone = .down } },
+        .{ .name = "", .mark = .{ .text = "-400k", .tone = .down } },
+        .{ .name = "5 watched \u{00b7}", .mark = .{ .text = "1 changed", .tone = .moved } },
+        .{ .name = "status", .mark = .{ .text = "same", .tone = .muted } },
+    };
+    for (cases) |w| {
+        var l = zigui.testing.Layout.init(std.testing.allocator, 1000, 100);
+        defer l.deinit();
+        l.begin(null);
+        const t = l.fc.theme;
+        // In a column it keeps its natural width (in the row it grows into the spare room).
+        const chip_n = watch_chip_node(l.fc.arena, t, w, t.background, null);
+        try l.layout(zigui.col(.{ .cross = .flex_start }, &.{chip_n}));
+        const r = try l.get("watch-chip");
+        // The layout test sizes icons at zero; the app draws the eye and the arrow at theirs.
+        const arrow = w.mark.tone == .up or w.mark.tone == .down;
+        const icons = CHIP_ICON + if (arrow) MARK_ICON else 0;
+        try std.testing.expectApproxEqAbs(watch_chip_width(m, w) - icons, r.w, 1);
+    }
+}
+
+test "a short chip is picked only when the full one doesn't fit and the short one does" {
+    const m: ChipMeasure = .{ .ctx = null, .width = approx_width };
+    const down: watch_text.Mark = .{ .text = "-400,000.00", .tone = .down };
+    const full: ChipWords = .{ .name = "amount.value", .mark = down };
+    const short: ChipWords = .{ .name = "", .mark = .{ .text = "-400k", .tone = .down } };
+    const fw = watch_chip_width(m, full);
+    const sw = watch_chip_width(m, short);
+    try std.testing.expectEqualStrings("amount.value", pick_words(m, full, short, 1, fw).name);
+    try std.testing.expectEqualStrings("", pick_words(m, full, short, 1, fw - 1).name);
+    // No room for the short one either: the full words, on a line of their own.
+    try std.testing.expectEqualStrings("amount.value", pick_words(m, full, short, 1, sw - 1).name);
+}
+
+test "the chip's spoken label has no double space" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const short: ChipWords = .{ .name = "", .mark = .{ .text = "-400k", .tone = .down } };
+    try std.testing.expectEqualStrings("Watched values, -400k", spoken_label(a, short));
+    const temp: ChipWords = .{ .name = "temperature", .mark = .{ .text = "-0.4", .tone = .down }, .unit = "\u{b0}C" };
+    try std.testing.expectEqualStrings("Watched values, temperature -0.4 \u{b0}C", spoken_label(a, temp));
+}
+
+test "the chips' row has the same margin on the left as on the right" {
+    var l = zigui.testing.Layout.init(std.testing.allocator, 390, 200);
+    defer l.deinit();
+    l.begin(null);
+    const c = [_]*Node{
+        zigui.row(.{ .height = 32, .width = 80, .grow = 1, .name = "c" }, &.{}),
+        zigui.row(.{ .height = 32, .width = 70, .grow = 1, .name = "c" }, &.{}),
+        zigui.row(.{ .height = 32, .width = 70, .grow = 1, .name = "c" }, &.{}),
+    };
+    try l.layout(chip_row(&c));
+    const row = try l.get("resp-chips");
+    var first: ?zigui.testing.Rect = null;
+    var last: zigui.testing.Rect = undefined;
+    for (l.rects.items) |r| if (std.mem.eql(u8, r.name, "c")) {
+        if (first == null) first = r;
+        last = r;
+    };
+    const lead = first.?.x - row.x;
+    const trail = row.x + row.w - (last.x + last.w);
+    try std.testing.expectApproxEqAbs(lead, trail, 0.5);
+    try std.testing.expectEqual(@as(f32, 16), lead);
 }
 
 test "the tests chip is spoken as a sentence in each state it shows" {

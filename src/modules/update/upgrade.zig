@@ -419,6 +419,7 @@ pub const Loopback = struct {
         lp.thread.join();
         lp.server.deinit(io);
         lp.threaded.deinit();
+        std.crypto.secureZero(u8, &lp.uri_buf); // the redirect, sign-in code and all
         lp.gpa.destroy(lp);
     }
 
@@ -453,6 +454,7 @@ pub const Loopback = struct {
     // request line hasn't come in READ_WAIT_MS is let go, so the next one is heard.
     fn answer(lp: *Loopback, io: std.Io, stream: std.Io.net.Stream) bool {
         var rbuf: [4096]u8 = undefined;
+        defer std.crypto.secureZero(u8, &rbuf); // it held the redirect line, code and all
         var wbuf: [1024]u8 = undefined;
         var r = stream.reader(io, &rbuf);
         var w = stream.writer(io, &wbuf);
@@ -461,6 +463,7 @@ pub const Loopback = struct {
         if (!std.mem.startsWith(u8, target, LOOPBACK_PATH ++ "?") or !lp.ours(target)) {
             w.interface.writeAll("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") catch {};
             w.interface.flush() catch {};
+            finish(io, stream, &r.interface, &lp.stopping);
             return false;
         }
         const uri = std.fmt.bufPrint(&lp.uri_buf, "http://127.0.0.1:{d}{s}", .{ lp.port, target }) catch return false;
@@ -468,6 +471,7 @@ pub const Loopback = struct {
         var crlf: [PAGE.len * 2]u8 = undefined;
         w.interface.writeAll(to_crlf(&crlf, PAGE)) catch {};
         w.interface.flush() catch {};
+        finish(io, stream, &r.interface, &lp.stopping);
         lp.done.store(true, .release);
         if (comptime !builtin.is_test) zigui.background.nudge(); // the app may be idle: wake it
         return true;
@@ -485,6 +489,35 @@ pub const Loopback = struct {
         return false;
     }
 };
+
+// Ends an answered connection so the browser gets the page: the rest of the request (its headers)
+// is read and dropped and the write side closed first. Closing with unread bytes makes the system
+// send a reset instead, and a browser that gets one may drop the page it was sent (Safari shows
+// "Can't Connect to the Server").
+fn finish(io: std.Io, stream: std.Io.net.Stream, r: *std.Io.Reader, stopping: *const Flag) void {
+    stream.shutdown(io, .send) catch {};
+    const wait: i96 = @as(i96, DRAIN_MS) * std.time.ns_per_ms;
+    const deadline = std.Io.Timestamp.now(io, .awake).nanoseconds + wait;
+    var rounds: usize = 0;
+    while (rounds < DRAIN_ROUNDS) : (rounds += 1) {
+        r.toss(r.buffered().len);
+        // A stop may not wake the wait on every system (Windows' driver poll), so look between
+        // short waits rather than sleep out the rest of the drain.
+        if (stopping.load(.acquire)) return;
+        const left = deadline - std.Io.Timestamp.now(io, .awake).nanoseconds;
+        if (left <= 0) return;
+        const ms: u31 = @intCast(@max(1, @min(DRAIN_STEP_MS, @divTrunc(left, std.time.ns_per_ms))));
+        if (!(sock_ready.readable(stream.socket.handle, ms) orelse false)) continue;
+        r.fillMore() catch return; // the browser closed its side: all read
+    }
+}
+
+const Flag = std.atomic.Value(bool);
+
+// How long, and over how many reads, the rest of an answered request is waited for.
+const DRAIN_MS: i64 = if (builtin.is_test) 100 else 1000;
+const DRAIN_ROUNDS = 64;
+const DRAIN_STEP_MS: i64 = 100;
 
 // How long the listener waits for a connection's request line, however it trickles in, before
 // taking the next connection.
@@ -779,6 +812,65 @@ test "the listener takes this sign-in's answer once; a favicon, an idle connecti
     try testing.expectEqualStrings("200", try get(io, lp.port, path));
     while (!lp.done.load(.acquire)) try io.sleep(.fromMilliseconds(5), .awake);
     try testing.expect(std.mem.endsWith(u8, lp.uri_buf[0..lp.uri_len], path));
+}
+
+test "a browser whose headers come after the request line still gets the whole page" {
+    const gpa = testing.allocator;
+    const p = pkce(testing.io);
+    const lp = Loopback.start(gpa, &p.state).?;
+    defer lp.stop();
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const to = try std.Io.net.IpAddress.parseIp4("127.0.0.1", lp.port);
+    const c = try to.connect(io, .{ .mode = .stream });
+    defer c.close(io);
+    var wbuf: [2048]u8 = undefined;
+    var w = c.writer(io, &wbuf);
+    try w.interface.print("GET /auth?code=C0DE&state={s} HTTP/1.1\r\n", .{&p.state});
+    try w.interface.flush();
+    try io.sleep(.fromMilliseconds(30), .awake); // the page is sent before these arrive
+    try w.interface.writeAll("Host: 127.0.0.1\r\n");
+    for (0..20) |_| try w.interface.writeAll("Accept-Language: en-US,en;q=0.9\r\n");
+    try w.interface.writeAll("\r\n");
+    try w.interface.flush();
+    var rbuf: [4096]u8 = undefined;
+    var r = c.reader(io, &rbuf);
+    var got: std.ArrayList(u8) = .empty;
+    defer got.deinit(gpa);
+    try r.interface.appendRemainingUnlimited(gpa, &got); // a reset here would be an error
+    try testing.expect(std.mem.startsWith(u8, got.items, "HTTP/1.1 200"));
+    try testing.expect(std.mem.indexOf(u8, got.items, "You're signed in") != null);
+}
+
+test "a browser whose headers outrun the listener's buffer still gets the whole page" {
+    const gpa = testing.allocator;
+    const p = pkce(testing.io);
+    const lp = Loopback.start(gpa, &p.state).?;
+    defer lp.stop();
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const to = try std.Io.net.IpAddress.parseIp4("127.0.0.1", lp.port);
+    const c = try to.connect(io, .{ .mode = .stream });
+    defer c.close(io);
+    var wbuf: [16 * 1024]u8 = undefined;
+    var w = c.writer(io, &wbuf);
+    // More than the listener's 4096-byte reader holds, in one go: bytes are still unread when it
+    // answers, which is when closing without reading them sends a reset.
+    try w.interface.print("GET /auth?code=C0DE&state={s} HTTP/1.1\r\n", .{&p.state});
+    try w.interface.writeAll("Host: 127.0.0.1\r\n");
+    for (0..300) |_| try w.interface.writeAll("Accept-Language: en-US,en;q=0.9\r\n");
+    try w.interface.writeAll("\r\n");
+    try w.interface.flush();
+    try io.sleep(.fromMilliseconds(50), .awake);
+    var rbuf: [4096]u8 = undefined;
+    var r = c.reader(io, &rbuf);
+    var got: std.ArrayList(u8) = .empty;
+    defer got.deinit(gpa);
+    try r.interface.appendRemainingUnlimited(gpa, &got); // a reset here would be an error
+    try testing.expect(std.mem.startsWith(u8, got.items, "HTTP/1.1 200"));
+    try testing.expect(std.mem.indexOf(u8, got.items, "You're signed in") != null);
 }
 
 test "stopping a listener a connection holds open, sending nothing, returns at once" {

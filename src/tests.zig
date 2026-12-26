@@ -11,6 +11,7 @@ test {
     _ = @import("store/toml/merge.zig");
     _ = @import("net/http/http.zig");
     _ = @import("net/http/conn.zig");
+    _ = @import("net/fetch.zig");
     _ = @import("net/http/builder.zig");
     _ = @import("model/url_query.zig");
     _ = @import("modules/response/pretty.zig");
@@ -63,6 +64,7 @@ test {
     _ = @import("modules/settings/log_actions.zig");
     _ = @import("modules/request/git_probe.zig");
     _ = @import("modules/request/breadcrumb.zig");
+    _ = @import("modules/request/workbench.zig");
     _ = @import("modules/request/request_panel.zig");
     _ = @import("modules/request/path_vars.zig");
     _ = @import("mobile/search_screen.zig");
@@ -75,6 +77,19 @@ test {
     _ = @import("store/history_store.zig");
     _ = @import("store/response_store.zig");
     _ = @import("modules/response/kept.zig");
+    _ = @import("modules/response/decimal.zig");
+    _ = @import("modules/response/watch_set.zig");
+    _ = @import("modules/response/watch_file.zig");
+    _ = @import("modules/response/watch.zig");
+    _ = @import("modules/response/watch_extract.zig");
+    _ = @import("modules/response/watch_text.zig");
+    _ = @import("modules/response/meta_bar.zig");
+    _ = @import("modules/response/watch_history.zig");
+    _ = @import("store/sealed.zig");
+    _ = @import("modules/response/watch_pop.zig");
+    _ = @import("modules/response/watch_modal.zig");
+    _ = @import("modules/response/watch_sheet.zig");
+    _ = @import("modules/response/watch_ui.zig");
     _ = @import("history.zig");
     _ = @import("history_stats.zig");
     _ = @import("modules/history/filter.zig");
@@ -153,6 +168,7 @@ test {
     _ = @import("modules/request/gql_complete.zig");
     _ = @import("modules/command_palette/palette.zig");
     _ = @import("modules/command_palette/search.zig");
+    _ = @import("modules/command_palette/url_tail.zig");
 
     // collection export/import
     _ = @import("modules/collections/export/dover.zig");

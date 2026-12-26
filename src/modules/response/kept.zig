@@ -92,7 +92,7 @@ var device: ?store.Key = null;
 var device_asked = false;
 
 // Asked of the keychain once a run, on the UI thread.
-fn device_key(app: *App) ?store.Key {
+pub fn device_key(app: *App) ?store.Key {
     if (!device_asked) {
         device_asked = true;
         device = app.keychain_key();

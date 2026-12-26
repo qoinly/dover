@@ -362,6 +362,7 @@ fn request_row(f: *Frame, app: *App, req: *const model.Request, depth: usize, op
     const chev = if (has_ex)
         zigui.col(.{
             .width = CHEVRON,
+            .shrink = 0,
             .cross = .center,
             .justify = .center,
             .on_click = if (chev_ctx != null) on_click else null,
@@ -378,9 +379,9 @@ fn request_row(f: *Frame, app: *App, req: *const model.Request, depth: usize, op
         if (req.protocol == .grpc)
             grpc_cell(f, req)
         else if (req.protocol.streaming() or req.protocol == .graphql)
-            method_cell(f, req.protocol.short_label(), f.theme.primary)
+            method_cell(f.theme, req.protocol.short_label(), f.theme.primary)
         else
-            method_cell(f, req.method.label(), color_maps.method_color(req.method, f.theme)),
+            method_cell(f.theme, req.method.label(), color_maps.method_color(req.method, f.theme)),
         sp(GAP),
         name_cell(req.name, false, t.foreground),
         ellipsis(f, app, .request, req.id),
@@ -408,7 +409,7 @@ fn example_row(f: *Frame, app: *App, ex: *const model.SavedResponse, depth: usiz
 fn empty_row(f: *Frame, depth: usize) *Node {
     return zigui.col(.{ .height = row_h, .justify = .center }, &.{
         zigui.row(.{ .cross = .center }, &.{
-            indent(f, depth),
+            indent(f.arena, f.theme, depth),
             sp(CHEVRON + GAP),
             zigui.text("Empty", .{ .size = 12, .muted = true }),
         }),
@@ -417,13 +418,13 @@ fn empty_row(f: *Frame, depth: usize) *Node {
 
 // Method: left-aligned in its column. Status: centered in the same column (so it
 // reads as centered under the parent request's method).
-fn method_cell(f: *Frame, txt: []const u8, color: zigui.Rgba) *Node {
-    if (mobile_style) return zigui.col(.{ .width = LABEL_W, .cross = .flex_start, .justify = .center }, &.{
-        zigui.row(.{ .cross = .center, .radius = 5, .bg = zigui.mix(f.theme.background, color, 0.18), .pad = .{ .px = 4 } }, &.{
+fn method_cell(t: *const zigui.Theme, txt: []const u8, color: zigui.Rgba) *Node {
+    if (mobile_style) return zigui.col(.{ .width = LABEL_W, .shrink = 0, .cross = .flex_start, .justify = .center }, &.{
+        zigui.row(.{ .cross = .center, .radius = 5, .bg = zigui.mix(t.background, color, 0.18), .pad = .{ .px = 4 } }, &.{
             zigui.text(txt, .{ .size = 9, .weight = .bold, .color = color }),
         }),
     });
-    return zigui.col(.{ .width = LABEL_W, .cross = .flex_start }, &.{
+    return zigui.col(.{ .width = LABEL_W, .shrink = 0, .cross = .flex_start, .name = "tree-method" }, &.{
         zigui.text(txt, .{ .size = 10, .weight = .bold, .color = color }),
     });
 }
@@ -432,7 +433,7 @@ fn method_cell(f: *Frame, txt: []const u8, color: zigui.Rgba) *Node {
 // the gRPC accent. No trademarked logo: the word mark is descriptive use, the icon shows the type.
 fn grpc_cell(f: *Frame, req: *const model.Request) *Node {
     const color = color_maps.grpc(f.theme);
-    return zigui.row(.{ .width = LABEL_W, .cross = .center, .gap = .{ .px = 2 } }, &.{
+    return zigui.row(.{ .width = LABEL_W, .shrink = 0, .cross = .center, .gap = .{ .px = 2 } }, &.{
         zigui.icon(grpc_icon.call_type_icon(req.grpc.client_streaming, req.grpc.server_streaming), .{ .size = 11, .color = color }),
         zigui.text("gRPC", .{ .size = 10, .weight = .bold, .color = color }),
     });
@@ -440,14 +441,14 @@ fn grpc_cell(f: *Frame, req: *const model.Request) *Node {
 
 fn status_cell(f: *Frame, txt: []const u8, color: zigui.Rgba) *Node {
     _ = f;
-    return zigui.col(.{ .width = LABEL_W, .cross = .center }, &.{
+    return zigui.col(.{ .width = LABEL_W, .shrink = 0, .cross = .center }, &.{
         zigui.text(txt, .{ .size = 10, .weight = .bold, .color = color }),
     });
 }
 
 fn chevron_slot(f: *Frame, glyph: *Node) *Node {
     _ = f;
-    return zigui.col(.{ .width = CHEVRON, .cross = .center, .justify = .center }, &.{glyph});
+    return zigui.col(.{ .width = CHEVRON, .shrink = 0, .cross = .center, .justify = .center }, &.{glyph});
 }
 
 fn chevron_icon(t: *const zigui.Theme, open: bool) *Node {
@@ -457,7 +458,7 @@ fn chevron_icon(t: *const zigui.Theme, open: bool) *Node {
 // The truncating, growing name: fills the remaining width and clips to one line
 // with an ellipsis when the sidebar is too narrow.
 fn name_cell(name: []const u8, bold: bool, color: zigui.Rgba) *Node {
-    return zigui.col(.{ .grow = 1 }, &.{
+    return zigui.col(.{ .grow = 1, .min_width = 0, .name = "tree-name" }, &.{
         zigui.text(name, .{ .size = 12, .weight = if (bold) .semi_bold else .normal, .color = color, .truncate = true }),
     });
 }
@@ -490,6 +491,7 @@ fn ellipsis(f: *Frame, app: *App, kind: SidebarKind, id: []const u8) *Node {
     // and the open menu would jump to follow the cursor.
     return zigui.col(.{
         .width = 22,
+        .shrink = 0,
         .cross = .center,
         .justify = .center,
         .on_click = if (live) open_ctx else null,
@@ -511,7 +513,7 @@ fn wrap_row(f: *Frame, app: *App, id: []const u8, depth: usize, action: Action, 
     const selected = app.collections.is_selected(id);
     const drop = app.tree_drag.highlighting(id);
     var kids: std.ArrayList(*Node) = .empty;
-    append(&kids, f, indent(f, depth));
+    append(&kids, f, indent(f.arena, f.theme, depth));
     for (cells) |n| append(&kids, f, n);
     const ctx = slot(app, id, action, kind);
     const clicks = !draggable and ctx != null;
@@ -535,22 +537,22 @@ fn wrap_row(f: *Frame, app: *App, id: []const u8, depth: usize, action: Action, 
 }
 
 // One 1px vertical guide per ancestor depth, centered under that ancestor's chevron.
-fn indent(f: *Frame, depth: usize) *Node {
-    const guide = zigui.mix(f.theme.background, f.theme.border, 0.6);
+fn indent(arena: std.mem.Allocator, t: *const zigui.Theme, depth: usize) *Node {
+    const guide = zigui.mix(t.background, t.border, 0.6);
     var cells: std.ArrayList(*Node) = .empty;
-    append(&cells, f, sp(BASE_PAD));
+    cells.append(arena, sp(BASE_PAD)) catch {};
     var k: usize = 0;
     while (k < depth) : (k += 1) {
-        append(&cells, f, zigui.row(.{ .width = INDENT }, &.{
+        cells.append(arena, zigui.row(.{ .width = INDENT, .shrink = 0 }, &.{
             sp(CHEVRON_HALF),
-            zigui.col(.{ .width = 1, .height = row_h, .bg = guide }, &.{}),
-        }));
+            zigui.col(.{ .width = 1, .shrink = 0, .height = row_h, .bg = guide }, &.{}),
+        })) catch {};
     }
-    return zigui.row(.{ .cross = .center }, cells.toOwnedSlice(f.arena) catch &.{});
+    return zigui.row(.{ .shrink = 0, .cross = .center }, cells.toOwnedSlice(arena) catch &.{});
 }
 
 fn sp(w: f32) *Node {
-    return zigui.col(.{ .width = w }, &.{});
+    return zigui.col(.{ .width = w, .shrink = 0 }, &.{});
 }
 
 fn append(list: *std.ArrayList(*Node), f: *Frame, n: *Node) void {
@@ -562,4 +564,28 @@ test "a row keeps a Dover Legacy id whole, so its collection still opens" {
     var c: Slot = undefined;
     c.set_id(legacy);
     try std.testing.expectEqualStrings(legacy, c.id());
+}
+
+test "a long request name never shifts the method or name columns" {
+    var l = zigui.testing.Layout.init(std.testing.allocator, 240, 80);
+    defer l.deinit();
+    const names = [_][]const u8{ "Inquiry - W", "Inquiry - Disbursement Status With A Long Tail That Overflows" };
+    var method_x: [2]f32 = undefined;
+    var name_x: [2]f32 = undefined;
+    for (names, 0..) |name, i| {
+        l.begin(null);
+        try l.layout(zigui.row(.{ .width = 240, .cross = .center }, &.{
+            indent(l.arena.allocator(), &l.theme, 2),
+            sp(CHEVRON),
+            sp(GAP),
+            method_cell(&l.theme, "POST", l.theme.foreground),
+            sp(GAP),
+            name_cell(name, false, l.theme.foreground),
+            sp(22),
+        }));
+        method_x[i] = (try l.get("tree-method")).x;
+        name_x[i] = (try l.get("tree-name")).x;
+    }
+    try std.testing.expectEqual(method_x[0], method_x[1]);
+    try std.testing.expectEqual(name_x[0], name_x[1]);
 }

@@ -15,6 +15,7 @@ const fonts = @import("../../core/theme/fonts.zig");
 const pins_store = @import("../../store/pins_store.zig");
 const State = @import("State.zig");
 const search = @import("search.zig");
+const url_tail = @import("url_tail.zig");
 
 // The Cmd+K command palette, searching the active workspace or, via the footer scope chip,
 // every workspace. The query is app-owned and driven through key_presses (typing, arrows,
@@ -133,7 +134,8 @@ pub fn view(f: *Frame, app: *App) ?*Node {
     if (!app.palette.open) return null;
     const rows = build_rows(f, app);
     if (rows.len == 0) app.palette.selected = 0 else if (app.palette.selected >= rows.len) app.palette.selected = rows.len - 1;
-    return modal.centered(f, .{
+    const tip = url_tip(app, rows);
+    const card = modal.centered(f, .{
         .width = 720,
         .height = 460,
         .on_dismiss = zigui.on(App, dismiss),
@@ -144,6 +146,22 @@ pub fn view(f: *Frame, app: *App) ?*Node {
         list(f, app, rows),
         footer(f, app),
     });
+    const t = tip orelse return card;
+    return zigui.layers(&.{ card, zigui.tooltip_overlay(.{ .text = t.url, .trigger = t.rect }) });
+}
+
+// The hovered row's whole URL, when its column shows it cut. Read from where last frame drew.
+const Tip = struct { url: []const u8, rect: *const [4]f32 };
+fn url_tip(app: *App, rows: []const Row) ?Tip {
+    if (is_touch) return null;
+    if (!zigui.rect_hovered(app.palette.list_rect)) return null;
+    for (rows[0..@min(rows.len, State.TIP_ROWS)], 0..) |row, i| {
+        const e = row.entry orelse continue;
+        const r = &app.palette.url_rects[i];
+        if (r[2] <= 0 or !zigui.rect_hovered(r.*)) continue;
+        return .{ .url = e.url, .rect = r };
+    }
+    return null;
 }
 
 fn input_row(f: *Frame, app: *App) *Node {
@@ -171,13 +189,15 @@ fn list(f: *Frame, app: *App, rows: []Row) *Node {
     var prev: ?Group = null;
     var qbuf: [128]u8 = undefined;
     const q = search.lower(app.palette.query_slice(), &qbuf);
+    const cols = url_cols(f);
+    app.palette.url_rects = @splat(@splat(0));
     for (rows, 0..) |row, i| {
         if (prev == null or prev.? != row.group) {
             kids.append(f.arena, heading(f, row.group)) catch {};
             prev = row.group;
         }
         if (row.entry) |e| {
-            kids.append(f.arena, request_row(f, app, e, row.match, q, row.pinned, i)) catch {};
+            kids.append(f.arena, request_row(f, app, e, row.match, q, row.pinned, i, cols)) catch {};
         } else if (row.cmd) |it| {
             kids.append(f.arena, command_row(f, app, it, i)) catch {};
         }
@@ -186,7 +206,16 @@ fn list(f: *Frame, app: *App, rows: []Row) *Node {
         zigui.text("No matches", .{ .size = 13, .muted = true }),
     })) catch {};
     const body = zigui.col(.{ .pad = .{ .px = 6 }, .gap = .{ .px = 1 } }, kids.toOwnedSlice(f.arena) catch &.{});
-    return zigui.scroll(&app.palette.scroll, .{ .grow = 1, .bar = .auto }, body);
+    return zigui.col(.{ .grow = 1, .rect_out = &app.palette.list_rect }, &.{
+        zigui.scroll(&app.palette.scroll, .{ .grow = 1, .bar = .auto }, body),
+    });
+}
+
+// How many characters of the mono URL font fit the URL column, less a little for a hit's box.
+fn url_cols(f: *Frame) usize {
+    const adv = f.text_width("0", .{ .size = 11, .font_family = fonts.mono });
+    if (adv <= 0) return 0;
+    return @intFromFloat(@floor((URL_W - 6) / adv));
 }
 
 fn heading(f: *Frame, g: Group) *Node {
@@ -220,7 +249,7 @@ fn on_pin(ctx: ?*anyopaque) void {
     pins_store.save(p.app.sys, &p.app.pins);
 }
 
-fn request_row(f: *Frame, app: *App, e: *const State.Entry, match: ?search.Match, q: []const u8, pinned: bool, index: usize) *Node {
+fn request_row(f: *Frame, app: *App, e: *const State.Entry, match: ?search.Match, q: []const u8, pinned: bool, index: usize, cols: usize) *Node {
     const t = f.theme;
     const sel = index == app.palette.selected;
     const fg = if (sel) t.accent_foreground else t.foreground;
@@ -229,6 +258,68 @@ fn request_row(f: *Frame, app: *App, e: *const State.Entry, match: ?search.Match
     const pc = f.arena.create(PinClick) catch unreachable;
     pc.* = .{ .app = app, .ws = e.ws, .rid = e.rid };
 
+    const has_ctx = if (match) |m| m.where == .content else false;
+    return zigui.row(.{
+        .height = if (has_ctx) null else if (e.collection.len > 0) 48 else 40,
+        .cross = .center,
+        .gap = .{ .px = 8 },
+        .pad = .{ .px = 8 },
+        .radius = 6,
+        .bg = if (sel) t.accent else null,
+        .hover_bg = if (sel) null else zigui.mix(t.popover, t.accent, 0.5),
+        .on_click = on_open,
+        .click_ctx = o,
+        .semantics = &.{ .label = row_label(f.arena, e), .flags = .{ .selected = sel } },
+    }, request_cells(f.arena, t, e, match, q.len, .{
+        .fg = fg,
+        .show_ws = app.palette.scope == .all_workspaces,
+        .pinned = pinned,
+        .pc = pc,
+        .url_cols = cols,
+        .url_rect = if (index < State.TIP_ROWS) &app.palette.url_rects[index] else null,
+    }));
+}
+
+// What a screen reader says for a request row: the badge, name, where it sits, and the URL.
+fn row_label(a: std.mem.Allocator, e: *const State.Entry) []const u8 {
+    const badge = if (e.protocol == .http) e.method.label() else e.protocol.short_label();
+    var out: std.ArrayList(u8) = .empty;
+    out.print(a, "{s} {s}", .{ badge, e.name }) catch return e.name;
+    if (e.collection.len > 0) {
+        out.print(a, ", {s}", .{e.collection}) catch {};
+        if (e.deep) out.appendSlice(a, " \u{203a} \u{2026}") catch {};
+        if (e.folder.len > 0) out.print(a, " \u{203a} {s}", .{e.folder}) catch {};
+    }
+    if (e.url.len > 0) out.print(a, ", {s}", .{e.url}) catch {};
+    return out.items;
+}
+
+test "a request row reads its badge, name, place and URL" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const e: State.Entry = .{ .rid = "r", .ws = "w", .ws_name = "", .method = .POST, .name = "Inquiry - W", .url = "https://example.com/inquiry/3", .collection = "Bank Gateway", .folder = "Inquiry" };
+    try std.testing.expectEqualStrings("POST Inquiry - W, Bank Gateway \u{203a} Inquiry, https://example.com/inquiry/3", row_label(arena.allocator(), &e));
+}
+
+// The URL column's width: a long URL truncates in it. A fixed width that never shrinks, not a
+// cap: the layout does not hand a clamped cell's leftover space back to the name, and a shrinking
+// column would start further right on a row whose name or path runs long.
+const URL_W: f32 = 240;
+
+const CellOpts = struct {
+    fg: zigui.Rgba,
+    show_ws: bool = false,
+    pinned: bool = false,
+    pc: ?*PinClick = null,
+    url_cols: usize, // the URL column's width in characters of its mono font
+    url_rect: ?*[4]f32 = null, // where a cut URL is drawn, for its tooltip
+};
+
+// A request row's cells: the method, URL column and pin keep their width, and the name, its
+// path and the workspace tag share what is left, truncating.
+fn request_cells(a: std.mem.Allocator, t: *const zigui.Theme, e: *const State.Entry, match: ?search.Match, qlen: usize, o: CellOpts) []const *Node {
+    const fg = o.fg;
+    const pinned = o.pinned;
     const name_pos: ?usize = if (match) |m| (if (m.where == .name) m.pos else null) else null;
     const url_pos: ?usize = if (match) |m| (if (m.where == .url) m.pos else null) else null;
 
@@ -239,44 +330,82 @@ fn request_row(f: *Frame, app: *App, e: *const State.Entry, match: ?search.Match
         .grpc => color_maps.grpc(t),
         .sse, .websocket, .graphql => t.primary,
     };
-    const method = zigui.row(.{ .width = 52, .cross = .center }, &.{
+    const method = zigui.row(.{ .width = 52, .shrink = 0, .cross = .center, .name = "palette-method" }, &.{
         zigui.text(badge_text, .{ .size = 11, .weight = .bold, .color = badge_color }),
     });
 
-    const has_ctx = if (match) |m| m.where == .content else false;
     var name_kids: std.ArrayList(*Node) = .empty;
-    name_kids.append(f.arena, hl(f.theme, e.name, name_pos, q.len, 13, fg, false, false)) catch {};
-    if (match) |m| if (m.where == .content) name_kids.append(f.arena, context_line(f, m, q.len)) catch {};
-    const name_col = zigui.col(.{ .grow = 1, .min_width = 0, .gap = .{ .px = 2 } }, name_kids.toOwnedSlice(f.arena) catch &.{});
+    name_kids.append(a, hl(t, e.name, name_pos, qlen, 13, fg, false, false)) catch {};
+    if (e.collection.len > 0) name_kids.append(a, path_line(a, t, e, match, qlen)) catch {};
+    if (match) |m| if (m.where == .content) name_kids.append(a, context_line(a, t, m, qlen)) catch {};
+    const name_col = zigui.col(.{ .grow = 1, .min_width = 0, .gap = .{ .px = 2 }, .name = "palette-name" }, name_kids.toOwnedSlice(a) catch &.{});
 
     const pin_btn = zigui.row(.{
         .width = 24,
+        .shrink = 0,
         .height = 24,
         .radius = 4,
         .cross = .center,
         .justify = .center,
         .hover_bg = zigui.mix(t.popover, t.accent, 0.7),
         .on_click = on_pin,
-        .click_ctx = pc,
+        .click_ctx = o.pc,
+        .semantics = &.{ .label = if (pinned) "Unpin" else "Pin" },
+        .name = "palette-pin",
     }, &.{zigui.icon(.pin, .{ .size = 13, .color = if (pinned) t.primary else t.muted_foreground })});
 
+    const url = url_cell(a, t, e.url, url_pos, qlen, o);
+    if (!o.show_ws or e.ws_name.len == 0) return a.dupe(*Node, &.{ method, name_col, url, pin_btn }) catch &.{};
+    return a.dupe(*Node, &.{ method, name_col, ws_badge(t, e), url, pin_btn }) catch &.{};
+}
+
+// The URL cut to its column by url_tail: its head gives way to the path's tail, and a hit stays
+// in view. The whole URL is the row's label and, on hover, its tooltip.
+fn url_cell(a: std.mem.Allocator, t: *const zigui.Theme, url: []const u8, pos: ?usize, qlen: usize, o: CellOpts) *Node {
+    const c = url_tail.cut(url, o.url_cols, pos, qlen);
+    std.debug.assert(c.start <= c.end and c.end <= url.len);
+    const hit: ?usize = if (pos) |p| (if (p >= c.start and p < c.end) p - c.start else null) else null;
+    var kids: std.ArrayList(*Node) = .empty;
+    if (c.start > 0) kids.append(a, ellipsis(true)) catch {};
+    kids.append(a, hl(t, url[c.start..c.end], hit, qlen, 11, null, true, true)) catch {};
+    if (c.end < url.len) kids.append(a, ellipsis(true)) catch {};
+    const cut_shown = c.start > 0 or c.end < url.len;
     return zigui.row(.{
-        .height = if (has_ctx) null else 40,
+        .width = URL_W,
+        .shrink = 0,
         .cross = .center,
-        .gap = .{ .px = 8 },
-        .pad = .{ .px = 8 },
-        .radius = 6,
-        .bg = if (sel) t.accent else null,
-        .hover_bg = if (sel) null else zigui.mix(t.popover, t.accent, 0.5),
-        .on_click = on_open,
-        .click_ctx = o,
-    }, &.{
-        method,
-        name_col,
-        ws_badge(f, app, e),
-        hl(f.theme, e.url, url_pos, q.len, 11, null, true, true),
-        pin_btn,
-    });
+        .clip = true,
+        .rect_out = if (cut_shown) o.url_rect else null,
+        .name = "palette-url",
+    }, kids.toOwnedSlice(a) catch &.{});
+}
+
+// The request's collection and folder, muted under its name. When the line runs short the
+// collection gives way first, then the folder; folders between the two show as one ellipsis.
+fn path_line(a: std.mem.Allocator, t: *const zigui.Theme, e: *const State.Entry, match: ?search.Match, qlen: usize) *Node {
+    std.debug.assert(e.collection.len > 0);
+    const col_pos: ?usize = if (match) |m| (if (m.where == .collection) m.pos else null) else null;
+    const fld_pos: ?usize = if (match) |m| (if (m.where == .folder) m.pos else null) else null;
+    var kids: std.ArrayList(*Node) = .empty;
+    kids.append(a, zigui.row(.{ .min_width = 0 }, &.{hl(t, e.collection, col_pos, qlen, 11, null, true, false)})) catch {};
+    if (e.folder.len > 0) {
+        kids.append(a, path_chevron(t)) catch {};
+        if (e.deep) {
+            kids.append(a, zigui.row(.{ .shrink = 0 }, &.{zigui.text("\u{2026}", .{ .size = 11, .muted = true })})) catch {};
+            kids.append(a, path_chevron(t)) catch {};
+        }
+        kids.append(a, zigui.row(.{ .min_width = 0, .shrink = 0.25 }, &.{hl(t, e.folder, fld_pos, qlen, 11, null, true, false)})) catch {};
+    }
+    return zigui.row(.{ .cross = .center, .gap = .{ .px = 3 }, .min_width = 0, .clip = true, .name = "palette-path" }, kids.toOwnedSlice(a) catch &.{});
+}
+
+fn ellipsis(mono: bool) *Node {
+    const fam: []const u8 = if (mono) fonts.mono else "";
+    return zigui.row(.{ .shrink = 0 }, &.{zigui.text("\u{2026}", .{ .size = 11, .muted = true, .font_family = fam })});
+}
+
+fn path_chevron(t: *const zigui.Theme) *Node {
+    return zigui.row(.{ .shrink = 0 }, &.{zigui.icon(.chevron_right, .{ .size = 10, .color = t.muted_foreground })});
 }
 
 // Text with the matched span boxed, always one line. `pos` null renders plain. A null color +
@@ -302,33 +431,31 @@ fn hl(t: *const zigui.Theme, text: []const u8, pos: ?usize, qlen: usize, size: f
 
 // The second line under a content hit: a field-name pill (body / header / param) and a snippet
 // of the field around the match, so the user sees why the request surfaced.
-fn context_line(f: *Frame, m: search.Match, qlen: usize) *Node {
+fn context_line(a: std.mem.Allocator, t: *const zigui.Theme, m: search.Match, qlen: usize) *Node {
     const start = search.char_ceil(m.text, m.pos -| 24);
     const end = search.char_floor(m.text, @min(m.pos + qlen + 48, m.text.len));
     const src = m.text[start..end];
-    const clean = f.arena.alloc(u8, src.len) catch return label_pill(f, m.label);
+    const clean = a.alloc(u8, src.len) catch return label_pill(t, m.label);
     for (src, 0..) |ch, i| clean[i] = if (ch == '\n' or ch == '\r' or ch == '\t') ' ' else ch;
     var kids: std.ArrayList(*Node) = .empty;
-    kids.append(f.arena, label_pill(f, m.label)) catch {};
-    if (start > 0) kids.append(f.arena, zigui.text("\u{2026}", .{ .size = 11, .muted = true })) catch {};
-    kids.append(f.arena, hl(f.theme, clean, m.pos - start, qlen, 11, null, true, false)) catch {};
-    if (end < m.text.len) kids.append(f.arena, zigui.text("\u{2026}", .{ .size = 11, .muted = true })) catch {};
-    return zigui.row(.{ .cross = .center, .gap = .{ .px = 5 } }, kids.toOwnedSlice(f.arena) catch &.{});
+    kids.append(a, label_pill(t, m.label)) catch {};
+    if (start > 0) kids.append(a, zigui.text("\u{2026}", .{ .size = 11, .muted = true })) catch {};
+    kids.append(a, hl(t, clean, m.pos - start, qlen, 11, null, true, false)) catch {};
+    if (end < m.text.len) kids.append(a, zigui.text("\u{2026}", .{ .size = 11, .muted = true })) catch {};
+    return zigui.row(.{ .cross = .center, .gap = .{ .px = 5 } }, kids.toOwnedSlice(a) catch &.{});
 }
 
-fn label_pill(f: *Frame, label: []const u8) *Node {
-    const t = f.theme;
+fn label_pill(t: *const zigui.Theme, label: []const u8) *Node {
     return zigui.row(.{ .bg = zigui.mix(t.background, t.muted, 0.6), .radius = 3, .pad = .{ .px = 4 } }, &.{
         zigui.text(label, .{ .size = 10, .weight = .medium, .color = t.muted_foreground }),
     });
 }
 
 // A small workspace tag, only when searching across workspaces (so a hit's origin is clear).
-fn ws_badge(f: *Frame, app: *App, e: *const State.Entry) *Node {
-    const t = f.theme;
-    if (app.palette.scope != .all_workspaces or e.ws_name.len == 0) return zigui.spacer();
-    return zigui.row(.{ .bg = zigui.mix(t.background, t.muted, 0.5), .radius = 4, .pad = .{ .px = 4 } }, &.{
-        zigui.text(e.ws_name, .{ .size = 10, .color = t.muted_foreground }),
+fn ws_badge(t: *const zigui.Theme, e: *const State.Entry) *Node {
+    std.debug.assert(e.ws_name.len > 0);
+    return zigui.row(.{ .min_width = 0, .bg = zigui.mix(t.background, t.muted, 0.5), .radius = 4, .pad = .{ .px = 4 }, .name = "palette-ws" }, &.{
+        zigui.text(e.ws_name, .{ .size = 10, .color = t.muted_foreground, .truncate = true }),
     });
 }
 
@@ -618,4 +745,111 @@ test "a highlighted name too long for its row stays on one line with the match i
         zigui.col(.{ .grow = 1, .min_width = 0 }, &.{hl(&l.theme, late, 35, 5, 13, null, false, false)}),
     }));
     try expect_one_line(&l, 200, "Retry");
+}
+
+test "a long name and path never shift the method, URL or pin columns" {
+    const W: f32 = 600;
+    var l = zigui.testing.Layout.init(std.testing.allocator, W, 80);
+    defer l.deinit();
+    const short: State.Entry = .{ .rid = "r1", .ws = "w", .ws_name = "Main", .method = .GET, .name = "Inquiry", .url = "/inquiry", .collection = "Bank" };
+    const long: State.Entry = .{
+        .rid = "r2",
+        .ws = "w",
+        .ws_name = "Payments Platform Integration Sandbox Workspace",
+        .method = .POST,
+        .name = "V2 - Inquiry Status Transfer Domestic With A Long Tail That Overflows",
+        .url = "https://sandbox.partner-bank.example.com/v2/transfers/domestic/inquiry/status?include=all&page=1",
+        .collection = "Bank Gateway Integration Partners Collection",
+        .folder = "Inquiry And Status Checks For Domestic Transfers",
+        .deep = true,
+    };
+    // A hit in the folder, then one deep in the long URL, whose highlight splits the URL.
+    const hits = [_]search.Match{ .{ .where = .folder, .pos = 4 }, .{ .where = .url, .pos = 63 } };
+    const entries = [_]*const State.Entry{ &short, &long };
+    var method_x: [8]f32 = undefined;
+    var pin_x: [8]f32 = undefined;
+    var url_x: [8]f32 = undefined;
+    for (0..8) |i| {
+        const e = entries[i % 2];
+        var m = hits[(i / 2) % 2];
+        const show_ws = i >= 4;
+        m.pos = @min(m.pos, e.url.len - 3);
+        l.begin(null);
+        const cells = request_cells(l.arena.allocator(), &l.theme, e, m, 3, .{ .fg = l.theme.foreground, .show_ws = show_ws, .url_cols = TEST_COLS });
+        try l.layout(zigui.row(.{ .width = W, .height = 48, .cross = .center, .gap = .{ .px = 8 }, .pad = .{ .px = 8 } }, cells));
+        method_x[i] = (try l.get("palette-method")).x;
+        const pin = try l.get("palette-pin");
+        pin_x[i] = pin.x;
+        try std.testing.expectEqual(@as(f32, 24), pin.w);
+        const url = try l.get("palette-url");
+        url_x[i] = url.x;
+        try std.testing.expectEqual(URL_W, url.w);
+        const path = try l.get("palette-path");
+        const name = try l.get("palette-name");
+        try std.testing.expect(path.x + path.w <= name.x + name.w + 0.5);
+        for (l.rects.items) |r| if (std.mem.startsWith(u8, r.name, "palette-")) {
+            try std.testing.expect(r.x >= 0 and r.x + r.w <= W);
+        };
+    }
+    for (method_x[1..], pin_x[1..], url_x[1..]) |mx, px, ux| {
+        try std.testing.expectEqual(method_x[0], mx);
+        try std.testing.expectApproxEqAbs(url_x[0], ux, 0.01);
+        try std.testing.expectApproxEqAbs(pin_x[0], px, 0.01); // shrink math may leave float dust
+    }
+}
+
+// The URL column in characters of a fontless test layout's mono text.
+const TEST_COLS: usize = 36;
+
+test "a variable URL keeps its path tail and its hit in view in a fixed column" {
+    const W: f32 = 720;
+    var l = zigui.testing.Layout.init(std.testing.allocator, W, 80);
+    defer l.deinit();
+    const host = "{{HOST}}:{{PORT}}/{{GROUP}}/inquiry/domestic-transfer-callback";
+    const easy = "{{EASYLINK_TRUSTPAY_URL}}{{EASYLINK_TRUSTPAY_PORT}}/{{EASYLINK_TRUSTPAY_PATH}}/v1/transfer/inquiry";
+    const Case = struct { url: []const u8, hit: []const u8, tail: []const u8 };
+    const cases = [_]Case{
+        .{ .url = host, .hit = "callback", .tail = "/inquiry/domestic-transfer-callback" },
+        .{ .url = host, .hit = "PORT", .tail = "" },
+        .{ .url = easy, .hit = "transfer", .tail = "/v1/transfer/inquiry" },
+        .{ .url = easy, .hit = "TRUSTPAY_PORT", .tail = "" },
+    };
+    var url_x: [cases.len]f32 = undefined;
+    for (cases, 0..) |c, i| {
+        const e: State.Entry = .{
+            .rid = "r",
+            .ws = "w",
+            .ws_name = "",
+            .method = .POST,
+            .name = "Inquiry - Domestic Transfer Callback With A Long Name",
+            .url = c.url,
+            .collection = "Bank Gateway",
+            .folder = "Inquiry",
+        };
+        const pos = std.mem.lastIndexOf(u8, c.url, c.hit).?;
+        const m: search.Match = .{ .where = .url, .pos = pos };
+        l.begin(null);
+        const cells = request_cells(l.arena.allocator(), &l.theme, &e, m, c.hit.len, .{ .fg = l.theme.foreground, .url_cols = TEST_COLS });
+        try l.layout(zigui.row(.{ .width = W, .height = 48, .cross = .center, .gap = .{ .px = 8 }, .pad = .{ .px = 8 } }, cells));
+        const url = try l.get("palette-url");
+        url_x[i] = url.x;
+        try std.testing.expectEqual(URL_W, url.w);
+        var shown: std.ArrayList(u8) = .empty;
+        defer shown.deinit(std.testing.allocator);
+        var saw_hit = false;
+        for (l.rects.items) |r| {
+            if (!std.mem.eql(u8, r.kind, "text") or r.x < url.x or r.x >= url.x + url.w) continue;
+            try shown.appendSlice(std.testing.allocator, r.text);
+            if (std.mem.eql(u8, r.text, c.hit)) {
+                saw_hit = true;
+                try std.testing.expect(r.w > 0 and r.x + r.w <= url.x + url.w);
+            }
+        }
+        try std.testing.expect(saw_hit);
+        if (c.tail.len > 0) {
+            try std.testing.expect(std.mem.startsWith(u8, shown.items, "\u{2026}"));
+            try std.testing.expect(std.mem.endsWith(u8, shown.items, c.tail));
+        }
+    }
+    for (url_x[1..]) |x| try std.testing.expectApproxEqAbs(url_x[0], x, 0.01);
 }
