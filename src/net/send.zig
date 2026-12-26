@@ -330,8 +330,9 @@ pub fn start(app: *App) void {
     // Scripts + assertions share a slot arena that outlives the send so poll() can read the captured
     // post input, the pre output, and the assertion rows. Pre mutates `eff` (url/method/headers/body)
     // before building. A request with neither scripts nor assertions skips all of this.
-    slot.assertions = &.{};
-    slot.on_message = .{}; // HTTP never sets it; poll() runs it as a no-op
+    // Whatever an earlier send left in this slot goes first: a later poll must see this send's
+    // scripts and checks only. HTTP never sets on_message; poll runs it as a no-op.
+    free_script_arena(slot, gpa);
     const sc = script_ctx(app);
     const run_scripts = sc.enabled and (if (is_grpc) script_run.has_grpc_scripts(&eff) else script_run.has_scripts(&eff));
     // What the pre-request script set (dover.variables, dover.environment) fills this request.
@@ -692,6 +693,8 @@ fn start_grpc(app: *App, slot: *SendSlot, rid: []const u8, rq: *std.heap.ArenaAl
 // (keeps the request side open) over the server-streaming one. slot.grpc / slot.req_arena are set.
 fn start_grpc_stream(app: *App, slot: *SendSlot, rid: []const u8, interactive: bool) void {
     const gpa = app.sys.gpa;
+    // A stream ends without poll and runs no post stage or checks: its script arena goes now.
+    free_script_arena(slot, gpa);
     const ot = find_tab(app, rid) orelse return free_grpc_slot(slot, gpa);
     const stream = sse.SseStream.create(gpa) catch return free_grpc_slot(slot, gpa);
     stream.started_ms = slot.sent_at;
@@ -1249,6 +1252,8 @@ fn free_script_arena(slot: *SendSlot, gpa: std.mem.Allocator) void {
         slot.script_arena = null;
     }
     slot.pre = .{};
+    slot.pre_ns = 0;
+    slot.post = .{}; // points into the arena just freed; a later send must not run it again
     slot.on_message = .{};
     slot.assertions = &.{};
 }
@@ -1321,4 +1326,19 @@ test "send: a failed send logs the host as written, never one a variable fills i
     try std.testing.expectEqualStrings("api.example.com", log_host("https://api.example.com/v1?key={{KEY}}"));
     try std.testing.expectEqualStrings("a {{variable}} host", log_host("https://{{BASE_URL}}/posts"));
     try std.testing.expectEqualStrings("(no host)", log_host(""));
+}
+
+test "send: freeing a slot's script arena forgets the post script captured in it" {
+    const gpa = std.testing.allocator;
+    var slot: SendSlot = .{};
+    const sa = try gpa.create(std.heap.ArenaAllocator);
+    sa.* = std.heap.ArenaAllocator.init(gpa);
+    slot.script_arena = sa;
+    slot.post = .{ .src = try sa.allocator().dupe(u8, "test('ok', () => {})") };
+    slot.pre_ns = 1234;
+    free_script_arena(&slot, gpa);
+    // A later send with assertions but no script reuses this slot: its post stage must be blank.
+    try std.testing.expect(slot.script_arena == null);
+    try std.testing.expectEqual(@as(usize, 0), slot.post.src.len);
+    try std.testing.expectEqual(@as(u64, 0), slot.pre_ns);
 }
