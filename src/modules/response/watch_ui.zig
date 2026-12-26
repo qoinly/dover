@@ -318,8 +318,13 @@ pub fn figures_row(a: std.mem.Allocator, t: *const Theme, fig: Figures, width: f
 const LABEL_SIZE: f32 = 11;
 
 // About how wide a figure's label draws.
+// Labels are in the UI face, narrower than the mono figures: measured with the mono advance,
+// "Since first (°C)" looks too wide for a phone's third and the figures would always stack.
+const LABEL_ADVANCE: f32 = 0.56;
+
 fn label_width(label: []const u8) f32 {
-    return text_width(std.unicode.utf8CountCodepoints(label) catch label.len, LABEL_SIZE);
+    const n: f32 = @floatFromInt(std.unicode.utf8CountCodepoints(label) catch label.len);
+    return n * LABEL_ADVANCE * LABEL_SIZE;
 }
 
 // The widest a figure's block gets: its label, or its value at the floor size.
@@ -489,6 +494,26 @@ test "a value and its unit fit their room together, down to the floor size" {
     }
     try testing.expectEqual(@as(f32, 0), unit_room(null));
     try testing.expect(unit_room("\u{b0}C") < unit_room("kWh")); // characters, not bytes
+}
+
+test "short figures with unit labels stay on one row on a phone" {
+    var l = zigui.testing.Layout.init(testing.allocator, 355, 200);
+    defer l.deinit();
+    l.begin(null);
+    var fig: Figures = .{ .per_minute = "-4.2", .since = "+1.5", .sends = "10" };
+    fig.per_minute_label = "Per minute (°C)";
+    fig.since_label = "Since first (°C)";
+    try l.layout(figures_row(l.fc.arena, l.fc.theme, fig, 355));
+    var ys: [3]f32 = undefined;
+    var n: usize = 0;
+    for (l.rects.items) |r| {
+        if (!std.mem.eql(u8, r.name, "watch-figure")) continue;
+        ys[n] = r.y;
+        n += 1;
+    }
+    try testing.expectEqual(@as(usize, 3), n);
+    try testing.expectApproxEqAbs(ys[0], ys[1], 0.5); // one row, not stacked
+    try testing.expectApproxEqAbs(ys[1], ys[2], 0.5);
 }
 
 test "the rate and since-first labels name the unit, and long labels stack the figures" {

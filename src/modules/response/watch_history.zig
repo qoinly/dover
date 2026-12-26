@@ -96,6 +96,12 @@ pub fn value_header(a: std.mem.Allocator, w: *const Watch) []const u8 {
     return std.fmt.allocPrint(a, "Value ({s})", .{w.unit.slice()}) catch "Value";
 }
 
+// "Per minute", or "Per minute (°C)": the rate is in the value's unit too, as the figures say.
+fn rate_header(a: std.mem.Allocator, w: *const Watch) []const u8 {
+    if (w.unit.n == 0) return "Per minute";
+    return std.fmt.allocPrint(a, "Per minute ({s})", .{w.unit.slice()}) catch "Per minute";
+}
+
 pub fn table_head(a: std.mem.Allocator, t: *const Theme, fit: Fit, w: *const Watch) *Node {
     const m = t.muted_foreground;
     return table_row(a, 32, .{
@@ -103,7 +109,7 @@ pub fn table_head(a: std.mem.Allocator, t: *const Theme, fit: Fit, w: *const Wat
         cell(value_header(a, w), 1, m, false, fit),
         cell(if (fit == .five) "Change from previous" else "Change", 2, m, false, fit),
         cell(if (fit == .five) "Time since previous" else "Since previous", 3, m, false, fit),
-        cell("Per minute", 4, m, false, fit),
+        cell(rate_header(a, w), 4, m, false, fit),
     });
 }
 
@@ -277,6 +283,8 @@ test "the Value column names the unit once, in its header" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     try testing.expectEqualStrings("Value", value_header(arena.allocator(), w));
+    try testing.expectEqualStrings("Per minute", rate_header(arena.allocator(), w));
     w.unit.set("°C");
     try testing.expectEqualStrings("Value (°C)", value_header(arena.allocator(), w));
+    try testing.expectEqualStrings("Per minute (°C)", rate_header(arena.allocator(), w));
 }
