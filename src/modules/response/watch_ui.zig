@@ -237,15 +237,23 @@ pub fn figures_of(a: std.mem.Allocator, w: *const Watch) Figures {
 // a long one never reaches the next.
 // Three equal columns, each label and number right-aligned as in a numeric table; the last one
 // ends at the row's right edge.
+// The three figures: the first against the left edge, the second in the middle, the last against
+// the right edge, each block only as wide as it needs, its value under its label's right edge.
 pub fn figures_row(a: std.mem.Allocator, t: *const Theme, fig: Figures, width: f32) *Node {
     std.debug.assert(width > 0);
     const gap: f32 = 16;
     const col = @max(40, (width - 2 * gap) / 3);
     const pm = sign_color(t, fig.per_minute);
     return zigui.row(.{ .gap = .{ .px = gap }, .name = "watch-figures" }, &.{
-        figure(a, t, "Per minute", fig.per_minute, pm, col),
-        figure(a, t, "Since first", fig.since, sign_color(t, fig.since), col),
-        figure(a, t, "Sends", fig.sends, null, col),
+        zigui.row(.{ .grow = 1, .basis = 0, .min_width = 0, .justify = .flex_start }, &.{
+            figure(a, t, "Per minute", fig.per_minute, pm, col),
+        }),
+        zigui.row(.{ .grow = 1, .basis = 0, .min_width = 0, .justify = .center }, &.{
+            figure(a, t, "Since first", fig.since, sign_color(t, fig.since), col),
+        }),
+        zigui.row(.{ .grow = 1, .basis = 0, .min_width = 0, .justify = .flex_end }, &.{
+            figure(a, t, "Sends", fig.sends, null, col),
+        }),
     });
 }
 
@@ -260,8 +268,6 @@ fn figure(
     _ = a;
     std.debug.assert(label.len > 0);
     return zigui.col(.{
-        .grow = 1,
-        .basis = 0,
         .gap = .{ .px = 2 },
         .min_width = 0,
         .cross = .flex_end,
@@ -286,25 +292,43 @@ pub fn sign_color(t: *const Theme, text: []const u8) ?zigui.Rgba {
 
 const testing = std.testing;
 
-test "the three figures are equal columns, and a long one never reaches the next" {
+test "a long figure never reaches the next one" {
     var l = zigui.testing.Layout.init(testing.allocator, 330, 100);
     defer l.deinit();
     l.begin(null);
     const fig: Figures = .{ .per_minute = "-82,336.12", .since = "-1,650,000.00", .sends = "6" };
     try l.layout(figures_row(l.fc.arena, l.fc.theme, fig, 330));
-    var xs: [3][2]f32 = undefined;
+    var bx: [3][2]f32 = undefined;
     var n: usize = 0;
     for (l.rects.items) |r| {
         if (!std.mem.eql(u8, r.name, "watch-figure")) continue;
-        xs[n] = .{ r.x, r.w };
+        bx[n] = .{ r.x, r.w };
         n += 1;
     }
     try testing.expectEqual(@as(usize, 3), n);
-    try testing.expectApproxEqAbs(xs[0][1], xs[1][1], 0.5);
-    try testing.expectApproxEqAbs(xs[1][1], xs[2][1], 0.5);
-    // The widest value at its fitted size stays inside its column.
-    const size = fit_size(13, xs[1][1], 14);
-    try testing.expect(13 * size * MONO_ADVANCE <= xs[1][1]);
+    try testing.expect(bx[0][0] + bx[0][1] <= bx[1][0]);
+    try testing.expect(bx[1][0] + bx[1][1] <= bx[2][0]);
+}
+
+test "the figures sit left, middle and right, each value under its label's right edge" {
+    var l = zigui.testing.Layout.init(testing.allocator, 330, 100);
+    defer l.deinit();
+    l.begin(null);
+    const fig: Figures = .{ .per_minute = "-4.2", .since = "+1.5", .sends = "10" };
+    try l.layout(figures_row(l.fc.arena, l.fc.theme, fig, 330));
+    var bx: [3][2]f32 = undefined;
+    var n: usize = 0;
+    for (l.rects.items) |r| {
+        if (!std.mem.eql(u8, r.name, "watch-figure")) continue;
+        bx[n] = .{ r.x, r.w };
+        n += 1;
+    }
+    try testing.expectEqual(@as(usize, 3), n);
+    try testing.expectApproxEqAbs(@as(f32, 0), bx[0][0], 0.5); // against the left edge
+    try testing.expectApproxEqAbs(@as(f32, 330), bx[2][0] + bx[2][1], 0.5); // against the right
+    try testing.expectApproxEqAbs(@as(f32, 165), bx[1][0] + bx[1][1] / 2, 0.5); // centered
+    // Each block is only as wide as its label or value, so the value's right edge is the label's.
+    for (bx) |b| try testing.expect(b[1] < 110);
 }
 
 test "a chart point's tooltip: its send time, its real value, and its change in color" {
