@@ -64,6 +64,7 @@ test {
     _ = @import("modules/settings/log_actions.zig");
     _ = @import("modules/request/git_probe.zig");
     _ = @import("modules/request/breadcrumb.zig");
+    _ = @import("modules/request/workbench.zig");
     _ = @import("modules/request/request_panel.zig");
     _ = @import("modules/request/path_vars.zig");
     _ = @import("mobile/search_screen.zig");
