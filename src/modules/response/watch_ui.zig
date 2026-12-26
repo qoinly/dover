@@ -130,6 +130,7 @@ pub fn sparkline(
         .fill = filled,
         .gradient = filled,
         .tips = tips.items, // the plotted offsets are never shown
+        .hover = filled, // a row's small line has no room for a tooltip; the big chart does
     }, height)});
 }
 
