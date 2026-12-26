@@ -2,9 +2,9 @@
 // authentication: std's client cannot answer a CertificateRequest, so this fork parses that
 // message and, for TLS 1.3, sends the client Certificate + CertificateVerify + Finished flight
 // (see the `client_auth` option, the `.certificate_request` case, and the `.finished` handler).
-// Used when a client certificate or ALPN is configured, and on iOS for every TLS connection
-// (the `.platform` trust option: the system evaluates the server's chain); the common
-// desktop path stays on std's client.
+// Every https connection uses it. On iOS the `.platform` trust option hands the server's chain
+// to the system. Elsewhere the chain is checked here, and each certificate that signs another
+// must also be a CA (`ca_check.require_ca`), which std does not check.
 // Re-sync against std on Zig upgrades: the changes are localized to the pieces named above.
 
 const builtin = @import("builtin");
@@ -17,6 +17,7 @@ const mem = std.mem;
 const crypto = std.crypto;
 const assert = std.debug.assert;
 const Certificate = std.crypto.Certificate;
+const ca_check = @import("ca_check.zig");
 const Reader = std.Io.Reader;
 const Writer = std.Io.Writer;
 
@@ -179,7 +180,7 @@ pub const ClientAuth = struct {
     sign_fn: *const fn (ctx: *anyopaque, msg: []const u8, out: []u8) anyerror!usize,
 };
 
-pub const InitError = error{
+pub const InitError = ca_check.Error || error{
     InsufficientEntropy,
     DiskQuota,
     LockViolation,
@@ -755,6 +756,8 @@ pub fn init(input: *Reader, output: *Writer, options: Options) InitError!Client 
                                 // certificate_verify message later.
                                 try main_cert_pub_key.init(subject.pub_key_algo, subject.pubKey());
                             } else {
+                                // std checks name, dates and signature only; the signer must also be a CA.
+                                try ca_check.require_ca(subject, cert_index - 1);
                                 try prev_cert.verify(subject, now_sec);
                             }
 

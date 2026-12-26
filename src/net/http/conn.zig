@@ -40,20 +40,13 @@ pub const Timings = struct {
     tls_ns: u64 = 0,
 };
 
-// The TLS client on a secure session: std's for the common path, the fork when a client
-// certificate is configured (mutual-TLS). Both expose plaintext reader/writer fields.
-const Tls = union(enum) {
-    std: tls.Client,
-    mtls: tls_mtls,
-};
-
 pub const Session = struct {
     io: std.Io,
     stream: net.Stream,
     stream_reader: net.Stream.Reader,
     stream_writer: net.Stream.Writer,
     secure: bool,
-    tls: Tls, // valid only when secure
+    tls: tls_mtls, // valid only when secure
 
     enc_in: [TLS_BUF]u8, // ciphertext read from the socket, or the plain read buffer
     enc_out: [TLS_BUF]u8, // ciphertext for the socket, or the plain write buffer
@@ -62,17 +55,11 @@ pub const Session = struct {
 
     pub fn writer(s: *Session) *std.Io.Writer {
         if (!s.secure) return &s.stream_writer.interface;
-        return switch (s.tls) {
-            .std => &s.tls.std.writer,
-            .mtls => &s.tls.mtls.writer,
-        };
+        return &s.tls.writer;
     }
     pub fn reader(s: *Session) *std.Io.Reader {
         if (!s.secure) return &s.stream_reader.interface;
-        return switch (s.tls) {
-            .std => &s.tls.std.reader,
-            .mtls => &s.tls.mtls.reader,
-        };
+        return &s.tls.reader;
     }
     // Push everything buffered out to the socket. TLS staging (encrypt) then the socket.
     pub fn flush(s: *Session) !void {
@@ -822,43 +809,26 @@ pub fn dial(
     var entropy: [tls.Client.Options.entropy_len]u8 = undefined;
     io.random(&entropy);
     const t_tls = now_ns(io);
-    // The forked client is used for mutual-TLS (client cert) and for ALPN (gRPC's "h2" over TLS),
-    // since std's TLS client supports neither. Plain https with no cert / no ALPN stays on std.
-    if (opts.client_auth != null or opts.alpn.len > 0 or platform_trust != null) {
-        s.tls = .{ .mtls = tls_mtls.init(&s.stream_reader.interface, &s.stream_writer.interface, .{
-            .host = if (opts.verify) .{ .explicit = host } else .no_verification,
-            .ca = if (!opts.verify) .no_verification else if (platform_trust) |v| .{ .platform = v } else .{ .bundle = .{ .gpa = gpa, .io = io, .lock = ca.?.lock, .bundle = ca.?.bundle } },
-            .read_buffer = &s.plain_in,
-            .write_buffer = &s.plain_out,
-            .entropy = &entropy,
-            .realtime_now = std.Io.Timestamp.now(io, .real),
-            .allow_truncation_attacks = true,
-            .client_auth = opts.client_auth,
-            .alpn = opts.alpn,
-        }) catch |err| switch (err) {
-            error.WriteFailed => return s.stream_writer.err.?,
-            error.ReadFailed => return s.stream_reader.err.?,
-            else => |e| return e,
-        } };
-    } else {
-        s.tls = .{
-            .std = tls.Client.init(&s.stream_reader.interface, &s.stream_writer.interface, .{
-                .host = if (opts.verify) .{ .explicit = host } else .no_verification,
-                .ca = if (opts.verify) .{ .bundle = .{ .gpa = gpa, .io = io, .lock = ca.?.lock, .bundle = ca.?.bundle } } else .no_verification,
-                .read_buffer = &s.plain_in,
-                .write_buffer = &s.plain_out,
-                .entropy = &entropy,
-                // HTTP carries its own length framing, so a socket close without close_notify
-                // is not a truncation attack here.
-                .realtime_now = std.Io.Timestamp.now(io, .real),
-                .allow_truncation_attacks = true,
-            }) catch |err| switch (err) {
-                error.WriteFailed => return s.stream_writer.err.?,
-                error.ReadFailed => return s.stream_reader.err.?,
-                else => |e| return e,
-            },
-        };
-    }
+    // Every https connection goes through the forked client: it adds mutual-TLS, ALPN (gRPC's
+    // "h2") and the platform trust std lacks, and it checks that each signer in the chain is a
+    // CA, which std's chain check does not.
+    s.tls = tls_mtls.init(&s.stream_reader.interface, &s.stream_writer.interface, .{
+        .host = if (opts.verify) .{ .explicit = host } else .no_verification,
+        .ca = if (!opts.verify) .no_verification else if (platform_trust) |v| .{ .platform = v } else .{ .bundle = .{ .gpa = gpa, .io = io, .lock = ca.?.lock, .bundle = ca.?.bundle } },
+        .read_buffer = &s.plain_in,
+        .write_buffer = &s.plain_out,
+        .entropy = &entropy,
+        // HTTP carries its own length framing, so a socket close without close_notify
+        // is not a truncation attack here.
+        .realtime_now = std.Io.Timestamp.now(io, .real),
+        .allow_truncation_attacks = true,
+        .client_auth = opts.client_auth,
+        .alpn = opts.alpn,
+    }) catch |err| switch (err) {
+        error.WriteFailed => return s.stream_writer.err.?,
+        error.ReadFailed => return s.stream_reader.err.?,
+        else => |e| return e,
+    };
     t.tls_ns = @intCast(now_ns(io) - t_tls);
     return s;
 }
