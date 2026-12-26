@@ -24,7 +24,12 @@ const MONO = watch_ui.MONO;
 const is_touch = builtin.abi.isAndroid() or builtin.os.tag == .ios;
 const DURATION: f64 = 0.24; // seconds, each way
 const EASE = [4]f32{ 0.2, 0, 0, 1 }; // a standard decelerate
-const LIST_W: f32 = 340;
+const DETAIL_PAD: f32 = 20;
+
+// The list beside the detail: a share of the panel, so a narrow window leaves the table room.
+fn list_w(w: f32) f32 {
+    return std.math.clamp(@round(w * 0.27), 220, 300);
+}
 const SPARK_W: f32 = 84;
 const SCRIM_ALPHA: f32 = 0.3;
 
@@ -102,7 +107,7 @@ pub fn rect_at(chip: [4]f32, target: [4]f32, t: f32) [4]f32 {
 }
 
 pub fn target_rect(w: f32, h: f32) [4]f32 {
-    const pw = @min(1120, @max(360, w - 80));
+    const pw = @min(1240, @max(360, w - 80));
     const ph = @min(760, @max(300, h - 80));
     return .{ @round((w - pw) / 2), @round((h - ph) / 2), pw, ph };
 }
@@ -185,7 +190,8 @@ pub fn panel(
         if (i > 0) rows.append(a, zigui.col(.{ .height = 1, .bg = t.border }, &.{})) catch {};
         rows.append(a, list_row(a, t, wt, i, i == chosen_i, day)) catch {};
     }
-    const left = zigui.col(.{ .width = LIST_W, .shrink = 0 }, &.{
+    const lw = list_w(w);
+    const left = zigui.col(.{ .width = lw, .shrink = 0 }, &.{
         zigui.scroll(&list_scroll, .{ .grow = 1, .bar = .auto }, zigui.col(.{}, rows.items)),
     });
     const right = zigui.col(.{ .grow = 1, .min_width = 0 }, &.{
@@ -194,7 +200,7 @@ pub fn panel(
             t,
             &s.watches[chosen_i],
             chosen_i,
-            w - LIST_W - 1,
+            w - lw - 1,
             day,
         )),
     });
@@ -308,13 +314,13 @@ fn detail(
     kids.append(a, zigui.row(.{}, &.{
         zigui.col(.{ .width = pad, .shrink = 0 }, &.{}),
         zigui.col(.{ .grow = 1, .min_width = 0 }, &.{
-            watch_ui.figures_row(a, t, fig, width - 40 - 2 * pad),
+            watch_ui.figures_row(a, t, fig, width - DETAIL_PAD * 2 - 2 * pad),
         }),
         zigui.col(.{ .width = pad, .shrink = 0 }, &.{}),
     })) catch {};
-    // Wide enough, every column of the history, Per minute included; else four, and the
-    // figures above carry the rate.
-    const fit: watch_history.Fit = if (width >= watch_history.WIDE_MIN) .wide else .narrow;
+    // As many columns as the detail holds: all five, Per minute included, in a wide window; fewer
+    // as it narrows, and the figures above still carry the rate.
+    const fit = watch_history.fit_for(width - DETAIL_PAD * 2 - 2); // the box's 1 pt border each side
     var table: std.ArrayList(*Node) = .empty;
     table.append(a, watch_history.table_head(a, t, fit)) catch {};
     table.appendSlice(a, watch_history.rows(a, t, w, day, null, fit)) catch {};
@@ -335,7 +341,7 @@ fn detail(
         }),
     })) catch {};
     return zigui.col(.{
-        .pad = .{ .px = 20 },
+        .pad = .{ .px = DETAIL_PAD },
         .gap = .{ .px = 14 },
         .name = "watch-modal-detail",
     }, kids.items);
@@ -372,8 +378,8 @@ test "the panel grows from the chip to its place, and back" {
     const mid = rect_at(chip, target, 0.5);
     try testing.expect(mid[2] > chip[2]);
     try testing.expect(mid[2] < target[2]);
-    try testing.expectEqual(@as(f32, 1120), target[2]);
-    try testing.expectEqual(@as(f32, 160), target[0]); // centered
+    try testing.expectEqual(@as(f32, 1240), target[2]);
+    try testing.expectEqual(@as(f32, 100), target[0]); // centered
 }
 
 test "the full panel lays out the list and the chosen value inside its size" {

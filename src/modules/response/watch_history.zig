@@ -19,50 +19,52 @@ const MONO = fonts.mono;
 const DASH = "\u{2014}";
 
 const Col = struct { width: f32, right: bool }; // width 0: takes the rest
+// A fixed time, the value taking the rest, a change as wide as the widest one, the time since
+// the send before and the change per minute. A narrower table keeps the first columns.
 const COLS = [_]Col{
-    .{ .width = 130, .right = false },
-    .{ .width = 0, .right = true },
-    .{ .width = 200, .right = true },
-    .{ .width = 150, .right = false },
-    .{ .width = 160, .right = true },
-};
-// The popover's open row has the room for four columns, narrower; Per minute is in its figures.
-// The panel's table: a fixed time, the value taking the rest, a change as wide as the widest
-// one, and the time since the send before; Per minute is in the figures above it.
-const COLS_NARROW = [_]Col{
     .{ .width = 150, .right = false }, // room for "25 Dec 23:52:18.418"
     .{ .width = 0, .right = true },
     .{ .width = 140, .right = true }, // "-1,200,000,000.00"
-    .{ .width = 110, .right = true },
+    .{ .width = 120, .right = true }, // "Time since previous"
+    .{ .width = 140, .right = true },
 };
 
-pub const Fit = enum { wide, narrow };
+// How many of the columns the table shows: as many as its width holds.
+pub const Fit = enum(u8) {
+    three = 3,
+    four = 4,
+    five = 5,
 
-// The narrowest table that holds all five columns: the fixed ones, the gaps, the padding, and a
-// value column with room for "139,967,342,401.00".
-pub const WIDE_MIN: f32 = blk: {
-    var fixed: f32 = 0;
-    for (COLS) |c| fixed += c.width;
-    break :blk fixed + 4 * COL_GAP + 2 * 16 + 150;
+    fn n(fit: Fit) usize {
+        return @backingInt(fit);
+    }
 };
 
-const COL_GAP: f32 = 24;
+const COL_GAP: f32 = 16;
 pub const TABLE_PAD: f32 = 12; // each side, the figures above it share it
+const VALUE_MIN: f32 = 150; // "139,967,342,401.00" at the table's size
 
-fn gap_of(fit: Fit) f32 {
-    _ = fit;
-    return COL_GAP;
+// The width a table of `fit` columns needs, the value column at its least.
+fn need(fit: Fit) f32 {
+    var w: f32 = 2 * TABLE_PAD + VALUE_MIN;
+    for (COLS[0..fit.n()], 0..) |c, i| {
+        w += c.width;
+        if (i > 0) w += COL_GAP;
+    }
+    return w;
 }
 
-fn pad_of(fit: Fit) f32 {
-    return if (fit == .wide) 16 else TABLE_PAD;
+// The most columns `width` holds; three at the least, so the value never gives way.
+pub fn fit_for(width: f32) Fit {
+    if (width >= need(.five)) return .five;
+    if (width >= need(.four)) return .four;
+    return .three;
 }
 
 fn cell(text: []const u8, i: usize, color: ?zigui.Rgba, mono: bool, fit: Fit) ?*Node {
     std.debug.assert(text.len < 256);
-    const cols: []const Col = if (fit == .wide) &COLS else &COLS_NARROW;
-    if (i >= cols.len) return null;
-    const c = cols[i];
+    if (i >= fit.n()) return null;
+    const c = COLS[i];
     const o: zigui.TextOpts = .{
         .size = 12,
         .color = color,
@@ -72,7 +74,7 @@ fn cell(text: []const u8, i: usize, color: ?zigui.Rgba, mono: bool, fit: Fit) ?*
     const kid = &.{zigui.text(text, o)};
     if (c.width == 0) return zigui.row(.{
         .grow = 1,
-        .min_width = 0,
+        .min_width = VALUE_MIN,
         .justify = if (c.right) .flex_end else .flex_start,
     }, kid);
     return zigui.row(.{
@@ -90,25 +92,23 @@ pub fn today(app: *App) i64 {
 
 pub fn table_head(a: std.mem.Allocator, t: *const Theme, fit: Fit) *Node {
     const m = t.muted_foreground;
-    const change = if (fit == .wide) "Change from previous" else "Change";
-    const since = if (fit == .wide) "Time since previous" else "Since previous";
-    return table_row(a, 32, fit, .{
+    return table_row(a, 32, .{
         cell("Sent", 0, m, false, fit),
         cell("Value", 1, m, false, fit),
-        cell(change, 2, m, false, fit),
-        cell(since, 3, m, false, fit),
+        cell(if (fit == .five) "Change from previous" else "Change", 2, m, false, fit),
+        cell(if (fit == .five) "Time since previous" else "Since previous", 3, m, false, fit),
         cell("Per minute", 4, m, false, fit),
     });
 }
 
-fn table_row(a: std.mem.Allocator, h: f32, fit: Fit, cells: [5]?*Node) *Node {
+fn table_row(a: std.mem.Allocator, h: f32, cells: [5]?*Node) *Node {
     var kids: std.ArrayList(*Node) = .empty;
     for (cells) |c| if (c) |n| kids.append(a, n) catch {};
     return zigui.row(.{
         .height = h,
         .cross = .center,
-        .pad = .{ .px = pad_of(fit) },
-        .gap = .{ .px = gap_of(fit) },
+        .pad = .{ .px = TABLE_PAD },
+        .gap = .{ .px = COL_GAP },
         .shrink = 0,
     }, kids.items);
 }
@@ -178,7 +178,7 @@ pub fn rows(
         const value_color = if (r.value_muted) t.muted_foreground else null;
         out.append(a, zigui.col(.{}, &.{
             zigui.col(.{ .height = 1, .bg = t.border }, &.{}),
-            table_row(a, 34, fit, .{
+            table_row(a, 34, .{
                 cell(r.sent, 0, null, true, fit),
                 cell(r.value, 1, value_color, !r.value_muted, fit),
                 cell(r.change, 2, r.color, true, fit),
@@ -217,6 +217,15 @@ pub fn sent_text(a: std.mem.Allocator, at: i64, day: i64, ms: bool) []const u8 {
 }
 
 const testing = std.testing;
+
+test "the table keeps as many columns as its width holds, never fewer than three" {
+    try testing.expectEqual(Fit.five, fit_for(need(.five)));
+    try testing.expectEqual(Fit.four, fit_for(need(.five) - 1));
+    try testing.expectEqual(Fit.four, fit_for(need(.four)));
+    try testing.expectEqual(Fit.three, fit_for(need(.four) - 1));
+    try testing.expectEqual(Fit.three, fit_for(10));
+    try testing.expect(need(.three) < need(.four));
+}
 
 test "two sends in one second show their milliseconds; others don't" {
     const w = try testing.allocator.create(Watch);
