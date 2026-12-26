@@ -176,6 +176,42 @@ pub fn value_text(a: std.mem.Allocator, e: *const watch_set.Entry, size: f32) *N
     });
 }
 
+pub const UNIT_SIZE: f32 = 12;
+const UNIT_GAP: f32 = 4;
+
+// The unit shown beside a send's value: a number's only.
+pub fn unit_for(w: *const Watch, st: ?watch_set.Step) ?[]const u8 {
+    const x = st orelse return null;
+    if (w.unit.n == 0 or x.number == null) return null;
+    return w.unit.slice();
+}
+
+// The width a unit takes beside its value, the space before it included; 0 without one.
+pub fn unit_room(unit: ?[]const u8) f32 {
+    const u = unit orelse return 0;
+    const n = std.unicode.utf8CountCodepoints(u) catch u.len;
+    return text_width(n, UNIT_SIZE) + UNIT_GAP;
+}
+
+// The size a value of `chars` is drawn at with its unit after it, both inside `room`.
+pub fn fit_with_unit(chars: usize, unit: ?[]const u8, room: f32, size: f32) f32 {
+    return fit_size(chars, @max(0, room - unit_room(unit)), size);
+}
+
+// The value as value_text draws it, and its unit after a space, smaller and muted.
+pub fn value_with_unit(a: std.mem.Allocator, e: *const watch_set.Entry, size: f32, unit: ?[]const u8) *Node {
+    const v = value_text(a, e, size);
+    const u = unit orelse return v;
+    std.debug.assert(u.len > 0);
+    const spoken = std.fmt.allocPrint(a, "{s} {s}", .{ watch_text.shown_value(a, e), u }) catch "";
+    const sem = a.create(zigui.Semantics) catch return v;
+    sem.* = .{ .label = spoken };
+    return zigui.row(.{ .cross = .center, .gap = .{ .px = UNIT_GAP }, .shrink = 0, .semantics = sem }, &.{
+        v,
+        zigui.text(u, .{ .size = @min(UNIT_SIZE, size - 2), .muted = true }),
+    });
+}
+
 // Text measured with the frame's metrics (or a test's stand-in), for sizing that must not cut.
 pub const Measure = struct {
     ctx: ?*const anyopaque,
@@ -233,17 +269,23 @@ pub fn figures_of(a: std.mem.Allocator, w: *const Watch) Figures {
     };
 }
 
-// The three figures as equal columns `width` wide in all, each value sized to fit its column, so
-// a long one never reaches the next.
-// Three equal columns, each label and number right-aligned as in a numeric table; the last one
-// ends at the row's right edge.
 // The three figures: the first against the left edge, the second in the middle, the last against
 // the right edge, each block only as wide as it needs, its value under its label's right edge.
+// When the widest value can't fit a third of the width even at the floor size, they stack: one
+// full-width row each, label on the left and value on the right.
 pub fn figures_row(a: std.mem.Allocator, t: *const Theme, fig: Figures, width: f32) *Node {
     std.debug.assert(width > 0);
     const gap: f32 = 16;
     const col = @max(40, (width - 2 * gap) / 3);
     const pm = sign_color(t, fig.per_minute);
+    const widest = @max(fig.per_minute.len, fig.since.len, fig.sends.len);
+    if (text_width(widest, VALUE_FLOOR) > col) {
+        return zigui.col(.{ .gap = .{ .px = 6 }, .width = width, .name = "watch-figures" }, &.{
+            figure_line(t, "Per minute", fig.per_minute, pm, width),
+            figure_line(t, "Since first", fig.since, sign_color(t, fig.since), width),
+            figure_line(t, "Sends", fig.sends, null, width),
+        });
+    }
     return zigui.row(.{ .gap = .{ .px = gap }, .name = "watch-figures" }, &.{
         zigui.row(.{ .grow = 1, .basis = 0, .min_width = 0, .justify = .flex_start }, &.{
             figure(a, t, "Per minute", fig.per_minute, pm, col),
@@ -280,6 +322,21 @@ fn figure(
             .color = color,
             .font_family = MONO,
         }),
+    });
+}
+
+// One stacked figure: its label on the left, its value right-aligned, across the whole width.
+fn figure_line(t: *const Theme, label: []const u8, value: []const u8, color: ?zigui.Rgba, width: f32) *Node {
+    std.debug.assert(label.len > 0);
+    const label_room: f32 = 80; // "Since first" at 11 pt, and a gap
+    return zigui.row(.{ .width = width, .cross = .center, .gap = .{ .px = 8 }, .name = "watch-figure" }, &.{
+        zigui.text(label, .{ .size = 11, .color = t.muted_foreground }),
+        zigui.row(.{ .grow = 1, .min_width = 0, .justify = .flex_end }, &.{zigui.text(value, .{
+            .size = fit_size(value.len, @max(width - label_room, 1), 14),
+            .weight = .semi_bold,
+            .color = color,
+            .font_family = MONO,
+        })}),
     });
 }
 
@@ -331,6 +388,39 @@ test "the figures sit left, middle and right, each value under its label's right
     for (bx) |b| try testing.expect(b[1] < 110);
 }
 
+test "on a narrow phone, long figures stack and nothing overlaps or runs past the width" {
+    const width: f32 = 320;
+    var l = zigui.testing.Layout.init(testing.allocator, width, 200);
+    defer l.deinit();
+    l.begin(null);
+    const fig: Figures = .{ .per_minute = "-82,336.12", .since = "+1,400,000,000.00", .sends = "6" };
+    try l.layout(figures_row(l.fc.arena, l.fc.theme, fig, width));
+    var bx: [3][4]f32 = undefined;
+    var n: usize = 0;
+    for (l.rects.items) |r| {
+        if (!std.mem.eql(u8, r.name, "watch-figure")) continue;
+        bx[n] = .{ r.x, r.y, r.w, r.h };
+        n += 1;
+    }
+    try testing.expectEqual(@as(usize, 3), n);
+    for (bx, 0..) |b, i| {
+        try testing.expect(b[0] >= 0 and b[0] + b[2] <= width + 0.5);
+        // The value at its fitted size fits beside the label.
+        const v = switch (i) {
+            0 => fig.per_minute,
+            1 => fig.since,
+            else => fig.sends,
+        };
+        const size = fit_size(v.len, width - 80, 14);
+        try testing.expect(text_width(v.len, size) <= b[2] - 80 + 0.5);
+        for (bx[i + 1 ..]) |o| {
+            const apart_x = b[0] + b[2] <= o[0] + 0.5 or o[0] + o[2] <= b[0] + 0.5;
+            const apart_y = b[1] + b[3] <= o[1] + 0.5 or o[1] + o[3] <= b[1] + 0.5;
+            try testing.expect(apart_x or apart_y);
+        }
+    }
+}
+
 test "a chart point's tooltip: its send time, its real value, and its change in color" {
     const w = try testing.allocator.create(Watch);
     defer testing.allocator.destroy(w);
@@ -350,4 +440,17 @@ test "a chart point's tooltip: its send time, its real value, and its change in 
     try testing.expect(!tip.rows[0].swatch);
     try testing.expectEqualStrings("+100.00", tip.rows[1].value);
     try testing.expectEqual(t.success, tip.rows[1].value_color.?);
+}
+
+test "a value and its unit fit their room together, down to the floor size" {
+    for ([_]?[]const u8{ null, "IDR", "\u{b0}C", "kilowatthour" }) |unit| {
+        for (1..40) |chars| {
+            const room: f32 = 220;
+            const size = fit_with_unit(chars, unit, room, 19);
+            if (size == VALUE_FLOOR) continue; // as small as it goes
+            try testing.expect(text_width(chars, size) + unit_room(unit) <= room);
+        }
+    }
+    try testing.expectEqual(@as(f32, 0), unit_room(null));
+    try testing.expect(unit_room("\u{b0}C") < unit_room("kWh")); // characters, not bytes
 }

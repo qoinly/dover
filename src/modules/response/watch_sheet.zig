@@ -110,7 +110,7 @@ pub fn view(f: *Frame, app: *App) ?*Node {
     const body = if (detail_index(app)) |i|
         detail_view(f, app, &s.watches[i], width)
     else
-        list_view(f.arena, f.theme, s, app, watch_history.today(app));
+        list_view(f.arena, f.theme, s, app, watch_history.today(app), width);
     const room = list.sheet_room(f) - 64;
     const content = zigui.scroll(&scroll, .{}, body);
     content.style.max_height = .{ .px = @max(200, room) };
@@ -176,10 +176,11 @@ pub fn list_view(
     s: *const Set,
     app: ?*App,
     day: i64,
+    width: f32,
 ) *Node {
     std.debug.assert(s.count > 0);
     var rows: std.ArrayList(*Node) = .empty;
-    for (s.active(), 0..) |*w, i| rows.append(a, value_row(a, t, w, i, app, day)) catch {};
+    for (s.active(), 0..) |*w, i| rows.append(a, value_row(a, t, w, i, app, day, width)) catch {};
     const foot = if (s.persist) FOOTER else watch.UNSAVED;
     return zigui.col(.{ .gap = .{ .px = 8 }, .name = "watch-sheet-list" }, &.{
         list.list_section(.{ .first = true }, rows.items),
@@ -197,14 +198,25 @@ fn value_row(
     i: usize,
     app: ?*App,
     day: i64,
+    width: f32,
 ) *Node {
     std.debug.assert(i < watch_set.MAX_WATCHES);
     const st: ?watch_set.Step = if (watch_set.summary(w)) |su| su.last else null;
     const none = zigui.text("No value yet", .{ .size = 15, .muted = true });
-    const value = if (st) |x| watch_ui.value_text(a, x.entry, 19) else none;
+    var value = none;
+    if (st) |x| {
+        // The row less its padding and the badge and line on the right: the value and its unit
+        // are sized to fit it, never cut.
+        const unit = watch_ui.unit_for(w, x);
+        const badge_w = @as(f32, @floatFromInt(watch_text.mark_of(a, x).text.len)) * 7.5 + 40;
+        const room = width - 2 * SIDE - 28 - 10 - @max(ROW_RIGHT, badge_w);
+        const v = watch_text.shown_value(a, x.entry);
+        const size = watch_ui.fit_with_unit(v.len, unit, @max(room, 40), 19);
+        value = watch_ui.value_with_unit(a, x.entry, size, unit);
+    }
     var right: std.ArrayList(*Node) = .empty;
     right.append(a, watch_ui.badge(a, t, st, 12)) catch {};
-    if (watch_ui.sparkline(a, t, w, 64, 18, false, day)) |sp| right.append(a, sp) catch {};
+    if (watch_ui.sparkline(a, t, w, ROW_RIGHT, 18, false, day)) |sp| right.append(a, sp) catch {};
     return zigui.row(.{
         .cross = .center,
         .gap = .{ .px = 10 },
@@ -260,6 +272,7 @@ fn pad(n: *Node) *Node {
 }
 
 const SIDE: f32 = 16; // the detail's margin on each side
+const ROW_RIGHT: f32 = 64; // a list row's line, as wide as its badge at the most
 
 // The value big, measured and sized to fit between the margins (never cut), and under it the
 // change and one line of when, cut short before it wraps.
@@ -273,10 +286,11 @@ pub fn head(
     const su = watch_set.summary(w) orelse return null;
     const room = @max(40, width - 2 * SIDE);
     const shown_v = watch_text.shown_value(a, su.last.entry);
-    const size = watch_ui.fit_measured(m, shown_v, room, 30);
+    const unit = watch_ui.unit_for(w, su.last);
+    const size = watch_ui.fit_measured(m, shown_v, @max(1, room - watch_ui.unit_room(unit)), 30);
     return pad(zigui.col(.{ .gap = .{ .px = 6 }, .name = "watch-sheet-head" }, &.{
         zigui.row(.{ .name = "watch-sheet-value" }, &.{
-            watch_ui.value_text(a, su.last.entry, size),
+            watch_ui.value_with_unit(a, su.last.entry, size, unit),
         }),
         zigui.row(.{ .cross = .center, .gap = .{ .px = 8 } }, &.{
             watch_ui.badge(a, t, su.last, 13),
@@ -321,7 +335,12 @@ fn history(a: std.mem.Allocator, t: *const Theme, w: *const Watch, day: i64, wid
         })) catch {};
     }
     // first: the detail's own gap spaces it, the same as every block above.
-    return list.list_section(.{ .header = "History", .first = true }, rows.items);
+    // A phone's list has no columns: the unit goes in its header, as in the table's.
+    const header = if (w.unit.n > 0)
+        std.fmt.allocPrint(a, "History ({s})", .{w.unit.slice()}) catch "History"
+    else
+        "History";
+    return list.list_section(.{ .header = header, .first = true }, rows.items);
 }
 
 fn actions(a: std.mem.Allocator, t: *const Theme, app: *App) *Node {
@@ -441,12 +460,13 @@ test "the sheet's list has a row per value, each inside the sheet's width" {
     _ = s.add("data.accountInfos[0].amount.value");
     s.watches[0].record(watch_set.Entry.of(0, "139972517401.50"));
     s.watches[0].record(watch_set.Entry.of(31_000, "139972737401.50"));
+    s.watches[0].unit.set("IDR");
     _ = s.add("data.limit");
     s.watches[1].record(watch_set.Entry.none(0, .missing));
     var l = zigui.testing.Layout.init(testing.allocator, 393, 800);
     defer l.deinit();
     l.begin(null);
-    try l.layout(list_view(l.fc.arena, l.fc.theme, s, null, 0));
+    try l.layout(list_view(l.fc.arena, l.fc.theme, s, null, 0, 393));
     var rows: usize = 0;
     for (l.rects.items) |r| {
         if (std.mem.eql(u8, r.name, "watch-sheet-row")) {
@@ -454,6 +474,10 @@ test "the sheet's list has a row per value, each inside the sheet's width" {
             try testing.expect(r.x + r.w <= 393);
         }
         if (std.mem.eql(u8, r.name, "watch-badge")) try testing.expect(r.x + r.w <= 393);
+        if (r.text.len > 0) try testing.expect(r.x + r.w <= 393);
     }
     try testing.expectEqual(@as(usize, 2), rows);
+    var unit_shown = false;
+    for (l.rects.items) |r| unit_shown = unit_shown or std.mem.eql(u8, r.text, "IDR");
+    try testing.expect(unit_shown);
 }

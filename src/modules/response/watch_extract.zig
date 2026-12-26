@@ -114,7 +114,7 @@ fn scalar(root: std.json.Value, path: []const u8) Scalar {
 }
 
 // Sibling names a unit goes by, after "<leaf>_unit" and "<leaf>Unit".
-const UNIT_NAMES = [_][]const u8{ "unit", "units", "uom", "currency", "symbol" };
+const UNIT_NAMES = [_][]const u8{ "unit", "units", "uom", "currency" };
 
 // A unit beside the value, as {"value": "10.00", "currency": "IDR"} or {"speed": 40,
 // "speed_unit": "km/h"} sends it: the first sibling that is a unit string, or nothing.
@@ -134,6 +134,23 @@ fn sibling_unit(root: std.json.Value, path: []const u8) ?[]const u8 {
     if (unit_string(parent.object.get(camel))) |u| return u;
     for (UNIT_NAMES) |n| if (unit_string(parent.object.get(n))) |u| return u;
     return null;
+}
+
+// Whether `path` is one of the siblings sibling_unit reads for the value at `watch_path`.
+pub fn is_sibling_path(watch_path: []const u8, path: []const u8) bool {
+    const dot = std.mem.lastIndexOfScalar(u8, watch_path, '.');
+    const leaf = if (dot) |d| watch_path[d + 1 ..] else watch_path;
+    const up = if (dot) |d| watch_path[0 .. d + 1] else "";
+    if (leaf.len == 0 or std.mem.indexOfScalar(u8, leaf, '[') != null) return false;
+    for (UNIT_NAMES) |n| if (std.mem.eql(u8, leaf, n)) return false;
+    if (!std.mem.startsWith(u8, path, up)) return false;
+    const name = path[up.len..];
+    if (std.mem.startsWith(u8, name, leaf)) {
+        const tail = name[leaf.len..];
+        if (std.mem.eql(u8, tail, "_unit") or std.mem.eql(u8, tail, "Unit")) return true;
+    }
+    for (UNIT_NAMES) |n| if (std.mem.eql(u8, name, n)) return true;
+    return false;
 }
 
 // The unit at a picked path: a string that passes as one, or nothing.
@@ -210,12 +227,10 @@ test "a unit comes from the first sibling that is one, in order" {
     try expect_unit("kg", "v",
         \\{"v": 1, "currency": "IDR", "uom": "kg"}
     );
-    try expect_unit("IDR", "v",
-        \\{"v": 1, "symbol": "Rp", "currency": "IDR"}
-    );
-    try expect_unit("Rp", "v",
-        \\{"v": 1, "symbol": "Rp"}
-    );
+    // A ticker isn't a unit.
+    try testing.expect(unit_for("v", "",
+        \\{"v": 1, "symbol": "AAPL"}
+    ) == null);
     // Only a unit string counts; the next name is tried.
     try expect_unit("kWh", "v",
         \\{"v": 1, "v_unit": "", "vUnit": 5, "unit": null, "units": " kWh "}
@@ -228,7 +243,7 @@ test "a unit comes from the first sibling that is one, in order" {
         \\{"currency": "IDR", "unit": "x"}
     ) == null);
     try testing.expect(unit_for("unit", "",
-        \\{"unit": "kg", "symbol": "x"}
+        \\{"unit": "kg", "currency": "x"}
     ) == null);
     try testing.expect(unit_for("a[0]", "",
         \\{"a": [1], "unit": "x"}
@@ -246,7 +261,7 @@ test "a unit with control characters, a line break, too many bytes or only space
         ,
         \\{"v": 1, "unit": "k\tm"}
         ,
-        \\{"v": 1, "unit": "1234567890123"}
+        \\{"v": 1, "unit": "kilowatthours"}
         ,
         \\{"v": 1, "unit": "   "}
         ,
@@ -256,8 +271,8 @@ test "a unit with control characters, a line break, too many bytes or only space
         ,
     };
     for (bodies) |b| try testing.expect(unit_for("v", "", b) == null);
-    try expect_unit("123456789012", "v",
-        \\{"v": 1, "unit": "123456789012"}
+    try expect_unit("kilowatthour", "v",
+        \\{"v": 1, "unit": "kilowatthour"}
     );
 }
 
@@ -350,4 +365,16 @@ test "random bytes and random JSON shapes never break the read" {
         run(&job, testing.allocator, buf[0..n]);
         for (0..3) |i| try testing.expect(job.found[i]);
     }
+}
+
+test "the sibling paths a value's unit is read from" {
+    try testing.expect(is_sibling_path("d.temp", "d.temp_unit"));
+    try testing.expect(is_sibling_path("d.temp", "d.tempUnit"));
+    try testing.expect(is_sibling_path("d.temp", "d.currency"));
+    try testing.expect(is_sibling_path("temp", "unit"));
+    try testing.expect(!is_sibling_path("d.temp", "e.unit"));
+    try testing.expect(!is_sibling_path("d.temp", "d.symbol"));
+    try testing.expect(!is_sibling_path("d.temp", "d.x.unit"));
+    try testing.expect(!is_sibling_path("d.unit", "d.currency"));
+    try testing.expect(!is_sibling_path("a[0]", "unit"));
 }

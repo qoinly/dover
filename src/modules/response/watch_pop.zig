@@ -139,11 +139,7 @@ fn value_row(a: std.mem.Allocator, t: *const Theme, w: *const Watch, i: usize, d
     const st: ?watch_set.Step = if (su) |x| x.last else null;
     var value_kids: std.ArrayList(*Node) = .empty;
     if (st) |x| {
-        value_kids.append(a, watch_ui.value_text(a, x.entry, 15)) catch {};
-        if (w.unit.n > 0 and x.number != null) {
-            const unit = zigui.text(w.unit.slice(), .{ .size = 11, .muted = true });
-            value_kids.append(a, unit) catch {};
-        }
+        value_kids.append(a, watch_ui.value_with_unit(a, x.entry, 15, watch_ui.unit_for(w, x))) catch {};
     } else {
         const none = zigui.text("Not in a response yet", .{ .size = 12, .muted = true });
         value_kids.append(a, none) catch {};
@@ -235,4 +231,31 @@ test "the popover has a row and a line for each of five balances, inside its wid
     }
     try testing.expectEqual(@as(usize, 5), rows);
     try testing.expectEqual(@as(usize, 5), sparks);
+}
+
+test "a row is read with its value's unit: name, value and unit, change" {
+    const s = try testing.allocator.create(Set);
+    defer testing.allocator.destroy(s);
+    s.reset("ws", "r1");
+    _ = s.add("temperature");
+    s.watches[0].unit.set("\u{b0}C");
+    var e = watch_set.Entry.of(0, "23.3");
+    e.number = true;
+    s.watches[0].record(e);
+    e = watch_set.Entry.of(60_000, "22.9");
+    e.number = true;
+    s.watches[0].record(e);
+    reset();
+    var l = zigui.testing.Layout.init(testing.allocator, 1200, 900);
+    defer l.deinit();
+    l.begin(null);
+    try l.layout(card(l.fc.arena, l.fc.theme, s, 800, 0));
+    _ = try l.collect_semantics();
+    const snap = l.semantics_state.snapshot().?;
+    var found = false;
+    for (snap.elements[0..snap.count]) |el| {
+        const said = snap.string(el.label);
+        if (std.mem.indexOf(u8, said, "temperature, 22.9 \u{b0}C, -0.4") != null) found = true;
+    }
+    try testing.expect(found);
 }

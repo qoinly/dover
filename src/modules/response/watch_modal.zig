@@ -264,9 +264,10 @@ fn list_row(
     var value_w: f32 = inner;
     if (st) |x| {
         const v = watch_text.shown_value(a, x.entry);
-        const size = watch_ui.fit_size(v.len, inner, 14);
-        value = watch_ui.value_text(a, x.entry, size);
-        value_w = watch_ui.text_width(v.len, size);
+        const unit = watch_ui.unit_for(w, x);
+        const size = watch_ui.fit_with_unit(v.len, unit, inner, 14);
+        value = watch_ui.value_with_unit(a, x.entry, size, unit);
+        value_w = watch_ui.text_width(v.len, size) + watch_ui.unit_room(unit);
     }
     const room = inner - value_w - 8;
     var second: std.ArrayList(*Node) = .empty;
@@ -310,12 +311,10 @@ fn detail(
     kids.append(a, zigui.text(path, .{ .size = 12, .muted = true, .font_family = MONO })) catch {};
     if (watch_set.summary(w)) |su| {
         const v = watch_text.shown_value(a, su.last.entry);
-        const size = watch_ui.fit_size(v.len, width - 200, 26);
+        const unit = watch_ui.unit_for(w, su.last);
+        const size = watch_ui.fit_with_unit(v.len, unit, width - 200, 26);
         var line: std.ArrayList(*Node) = .empty;
-        line.append(a, watch_ui.value_text(a, su.last.entry, size)) catch {};
-        if (w.unit.n > 0 and su.last.number != null) {
-            line.append(a, zigui.text(w.unit.slice(), .{ .size = 12, .muted = true })) catch {};
-        }
+        line.append(a, watch_ui.value_with_unit(a, su.last.entry, size, unit)) catch {};
         line.append(a, watch_ui.badge(a, t, su.last, 13)) catch {};
         const big = zigui.row(.{ .cross = .center, .gap = .{ .px = 10 } }, line.items);
         kids.append(a, big) catch {};
@@ -337,7 +336,7 @@ fn detail(
     // as it narrows, and the figures above still carry the rate.
     const fit = watch_history.fit_for(width - DETAIL_PAD * 2 - 2); // the box's 1 pt border each side
     var table: std.ArrayList(*Node) = .empty;
-    table.append(a, watch_history.table_head(a, t, fit)) catch {};
+    table.append(a, watch_history.table_head(a, t, fit, w)) catch {};
     table.appendSlice(a, watch_history.rows(a, t, w, day, null, fit)) catch {};
     const boxed = zigui.col(.{ .radius = 6, .border = t.border, .clip = true }, table.items);
     kids.append(a, boxed) catch {};

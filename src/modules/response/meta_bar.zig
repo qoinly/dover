@@ -36,7 +36,8 @@ pub const Tab = struct {
 };
 
 // The Watch chip: the first value's name and change, and how many more watch ("+2").
-pub const WatchBar = struct { name: []const u8, mark: watch_text.Mark, count: u8 };
+// `unit` follows a number's change; it goes when the name does.
+pub const WatchBar = struct { name: []const u8, mark: watch_text.Mark, count: u8, unit: []const u8 = "" };
 
 // The chip's three widths: all of it; without the name; the eye and the count.
 pub const ChipForm = enum { full, short, count, none };
@@ -85,6 +86,7 @@ const ICON_W: f32 = 13;
 const ACTIONS_W: f32 = 28;
 const TYPE_W: f32 = 104;
 const SWITCH_W: f32 = 36;
+const UNIT_GAP: f32 = 4;
 
 fn tab_width(m: Measure, tab: Tab) f32 {
     var w = 20 + m.of(tab.label, 13);
@@ -99,6 +101,7 @@ fn chip_width(m: Measure, w: WatchBar, form: ChipForm) f32 {
     if (form == .count) return width + m.of("8", 12);
     if (form == .full) width += m.of(w.name, 12) + 6;
     if (w.mark.text.len > 0) width += m.of(w.mark.text, 12) * 1.1 + 14 + 6;
+    if (form == .full and w.unit.len > 0) width += m.of(w.unit, 12) + UNIT_GAP;
     if (w.count > 1) width += m.of("+8", 12) + 6;
     return width;
 }
@@ -222,7 +225,8 @@ fn watch_bar(a: std.mem.Allocator, app: *App) ?WatchBar {
     if (m.text.len == 0) if (info.first_step) |st| {
         m = .{ .text = st.entry.state.words(), .tone = .muted };
     };
-    return .{ .name = info.first, .mark = m, .count = info.count };
+    const unit = watch_text.mark_unit(m, info.first_unit);
+    return .{ .name = info.first, .mark = m, .count = info.count, .unit = unit };
 }
 
 fn num(a: std.mem.Allocator, n: usize) []const u8 {
@@ -409,7 +413,7 @@ fn watch_chip(
             .size = 12,
             .color = t.foreground,
         })) catch {};
-        if (w.mark.text.len > 0) kids.append(a, watch_ui.mark(a, t, w.mark, 12)) catch {};
+        if (w.mark.text.len > 0) kids.append(a, chip_mark(a, t, w, form)) catch {};
         if (w.count > 1) {
             const more = std.fmt.allocPrint(a, "+{d}", .{w.count - 1}) catch "";
             const n = zigui.text(more, .{ .size = 12, .color = t.muted_foreground });
@@ -431,6 +435,16 @@ fn watch_chip(
         .on_click = if (app != null) zigui.on(App, overlay.open_watch_pop) else null,
         .name = "watch-chip",
     }, kids.items);
+}
+
+// The change, and with the name shown, its unit after it: read out as one, "-0.4 \u{b0}C".
+fn chip_mark(a: std.mem.Allocator, t: *const Theme, w: WatchBar, form: ChipForm) *Node {
+    const m = watch_ui.mark(a, t, w.mark, 12);
+    if (form != .full or w.unit.len == 0) return m;
+    const sem = a.create(zigui.Semantics) catch return m;
+    sem.* = .{ .label = std.fmt.allocPrint(a, "{s} {s}", .{ w.mark.text, w.unit }) catch "" };
+    const unit = zigui.text(w.unit, .{ .size = 11, .color = t.muted_foreground });
+    return zigui.row(.{ .cross = .center, .gap = .{ .px = UNIT_GAP }, .shrink = 0, .semantics = sem }, &.{ m, unit });
 }
 
 // A latency/size readout that anchors a hover HUD. Wide: leading icon + value. Narrow: just
@@ -574,4 +588,35 @@ test "at 900 and 1100 every tab and the actions sit inside the bar" {
             try testing.expect(tabs >= 2); // the active one, and the rest or "More"
         }
     }
+}
+
+fn spoken(l: *zigui.testing.Layout, want: []const u8) !bool {
+    _ = try l.collect_semantics();
+    const s = l.semantics_state.snapshot().?;
+    for (s.elements[0..s.count]) |e| if (std.mem.indexOf(u8, s.string(e.label), want) != null) return true;
+    return false;
+}
+
+test "the chip names the unit after a number's change, and drops it with the name" {
+    const m: Measure = .{ .ctx = null, .width = approx };
+    var wb: WatchBar = .{ .name = "temperature", .mark = .{ .text = "-0.4", .tone = .down }, .count = 2 };
+    const bare = chip_width(m, wb, .full);
+    wb.unit = "\u{b0}C";
+    try testing.expect(chip_width(m, wb, .full) > bare);
+    try testing.expectEqual(chip_width(m, wb, .short), chip_width(m, .{
+        .name = wb.name,
+        .mark = wb.mark,
+        .count = wb.count,
+    }, .short));
+    for ([_]ChipForm{ .full, .short }) |form| {
+        var l = zigui.testing.Layout.init(testing.allocator, 400, 60);
+        defer l.deinit();
+        l.begin(null);
+        try l.layout(watch_chip(l.fc.arena, l.fc.theme, wb, form, null));
+        var drawn = false;
+        for (l.rects.items) |r| drawn = drawn or std.mem.eql(u8, r.text, "\u{b0}C");
+        try testing.expectEqual(form == .full, drawn);
+        try testing.expectEqual(form == .full, try spoken(&l, "-0.4 \u{b0}C"));
+    }
+    try testing.expectEqualStrings("", watch_text.mark_unit(.{ .text = "same", .tone = .muted }, "K"));
 }

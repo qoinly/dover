@@ -122,6 +122,7 @@ pub const ChipInfo = struct {
     present: u8, // how many had a value in the last send
     first: []const u8,
     first_step: ?watch_set.Step,
+    first_unit: []const u8 = "",
 };
 
 pub fn chip_info(s: *const watch_set.Set) ChipInfo {
@@ -140,7 +141,14 @@ pub fn chip_info(s: *const watch_set.Set) ChipInfo {
         .present = present,
         .first = short_path(w0.path.slice()),
         .first_step = if (watch_set.summary(w0)) |su| su.last else null,
+        .first_unit = w0.unit.slice(),
     };
+}
+
+// The unit said after a change: only a number's change carries one.
+pub fn mark_unit(m: Mark, unit: []const u8) []const u8 {
+    if (m.tone != .up and m.tone != .down) return "";
+    return unit;
 }
 
 pub fn moved(st: Step) bool {

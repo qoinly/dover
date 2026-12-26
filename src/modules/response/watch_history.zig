@@ -90,11 +90,17 @@ pub fn today(app: *App) i64 {
     return format.local(@intCast(@divTrunc(now, std.time.ns_per_ms))).day;
 }
 
-pub fn table_head(a: std.mem.Allocator, t: *const Theme, fit: Fit) *Node {
+// "Value", or "Value (\u{b0}C)" for a watch with a unit: the rows then show the bare value.
+pub fn value_header(a: std.mem.Allocator, w: *const Watch) []const u8 {
+    if (w.unit.n == 0) return "Value";
+    return std.fmt.allocPrint(a, "Value ({s})", .{w.unit.slice()}) catch "Value";
+}
+
+pub fn table_head(a: std.mem.Allocator, t: *const Theme, fit: Fit, w: *const Watch) *Node {
     const m = t.muted_foreground;
     return table_row(a, 32, .{
         cell("Sent", 0, m, false, fit),
-        cell("Value", 1, m, false, fit),
+        cell(value_header(a, w), 1, m, false, fit),
         cell(if (fit == .five) "Change from previous" else "Change", 2, m, false, fit),
         cell(if (fit == .five) "Time since previous" else "Since previous", 3, m, false, fit),
         cell("Per minute", 4, m, false, fit),
@@ -262,4 +268,15 @@ test "a send with no value shows why, with a dash for the figures" {
     const back = row_of(arena.allocator(), &t, w, 2, 0);
     try testing.expectEqualStrings("+2", back.change); // from the last value seen, 10
     try testing.expectEqualStrings("+1", back.per_minute);
+}
+
+test "the Value column names the unit once, in its header" {
+    const w = try testing.allocator.create(Watch);
+    defer testing.allocator.destroy(w);
+    w.* = .{};
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqualStrings("Value", value_header(arena.allocator(), w));
+    w.unit.set("°C");
+    try testing.expectEqualStrings("Value (°C)", value_header(arena.allocator(), w));
 }

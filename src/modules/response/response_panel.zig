@@ -222,7 +222,8 @@ fn watch_chip(f: *Frame, app: *App, used: f32, fill: zigui.Rgba) ?*Node {
     return watch_chip_node(f.arena, f.theme, words, fill, app);
 }
 
-const ChipWords = struct { name: []const u8, mark: watch_text.Mark };
+// `unit` is spoken after a number's change; the chip doesn't draw it.
+const ChipWords = struct { name: []const u8, mark: watch_text.Mark, unit: []const u8 = "" };
 
 fn chip_words(a: std.mem.Allocator, info: watch_text.ChipInfo, short: bool) ChipWords {
     if (info.count > 1) {
@@ -246,7 +247,8 @@ fn chip_words(a: std.mem.Allocator, info: watch_text.ChipInfo, short: bool) Chip
     if (m.text.len == 0) if (info.first_step) |st| {
         m.text = st.entry.state.words(); // a send with no value says so, muted
     };
-    return .{ .name = if (short) "" else info.first, .mark = m };
+    const unit = watch_text.mark_unit(m, info.first_unit);
+    return .{ .name = if (short) "" else info.first, .mark = m, .unit = unit };
 }
 
 // The full words when they fit the room left on the line; else, for one value that moved, the
@@ -299,9 +301,11 @@ fn text_chip_w(f: *Frame, text: []const u8, icon: bool, strong: bool) f32 {
 // "Watched values, amount.value +220,000.00", and no double space when the name is left out.
 fn spoken_label(a: std.mem.Allocator, w: ChipWords) []const u8 {
     const lead = "Watched values";
-    if (w.name.len == 0) return std.fmt.allocPrint(a, lead ++ ", {s}", .{w.mark.text}) catch lead;
+    const sep: []const u8 = if (w.unit.len > 0) " " else "";
+    const mark = std.fmt.allocPrint(a, "{s}{s}{s}", .{ w.mark.text, sep, w.unit }) catch w.mark.text;
+    if (w.name.len == 0) return std.fmt.allocPrint(a, lead ++ ", {s}", .{mark}) catch lead;
     if (w.mark.text.len == 0) return std.fmt.allocPrint(a, lead ++ ", {s}", .{w.name}) catch lead;
-    return std.fmt.allocPrint(a, lead ++ ", {s} {s}", .{ w.name, w.mark.text }) catch lead;
+    return std.fmt.allocPrint(a, lead ++ ", {s} {s}", .{ w.name, mark }) catch lead;
 }
 
 fn open_watch_sheet(app: *App) void {
@@ -716,6 +720,8 @@ test "the chip's spoken label has no double space" {
     const a = arena.allocator();
     const short: ChipWords = .{ .name = "", .mark = .{ .text = "-400k", .tone = .down } };
     try std.testing.expectEqualStrings("Watched values, -400k", spoken_label(a, short));
+    const temp: ChipWords = .{ .name = "temperature", .mark = .{ .text = "-0.4", .tone = .down }, .unit = "\u{b0}C" };
+    try std.testing.expectEqualStrings("Watched values, temperature -0.4 \u{b0}C", spoken_label(a, temp));
 }
 
 test "the chips' row has the same margin on the left as on the right" {

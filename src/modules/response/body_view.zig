@@ -410,7 +410,7 @@ test "a picked string offers itself as a unit; a number or a string that isn't o
     defer arena.deinit();
     const a = arena.allocator();
     const text =
-        \\{ "t": 21, "u": " \u00b0C ", "pct": "%", "s": "a\nb", "long": "1234567890123", "q": "12" }
+        \\{ "t": 21, "u": " \u00b0C ", "pct": "%", "s": "a\nb", "long": "kilowatthours", "q": "12", "kw": "kW" }
     ;
     const at = struct {
         fn f(al: std.mem.Allocator, body: []const u8, key: []const u8) ?[]const u8 {
@@ -421,7 +421,8 @@ test "a picked string offers itself as a unit; a number or a string that isn't o
     }.f;
     try testing.expectEqualStrings("°C", at(a, text, "\"u\"").?);
     try testing.expectEqualStrings("%", at(a, text, "\"pct\"").?);
-    try testing.expectEqualStrings("12", at(a, text, "\"q\"").?);
+    try testing.expectEqualStrings("kW", at(a, text, "\"kw\"").?);
+    try testing.expect(at(a, text, "\"q\"") == null); // a string of digits reads as a number
     try testing.expect(at(a, text, "\"t\"") == null);
     try testing.expect(at(a, text, "\"s\"") == null);
     try testing.expect(at(a, text, "\"long\"") == null);

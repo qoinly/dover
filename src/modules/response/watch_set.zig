@@ -87,12 +87,26 @@ pub fn utf8_cut(s: []const u8, max: usize) []const u8 {
 pub fn unit_text(s: []const u8) ?[]const u8 {
     const t = std.mem.trim(u8, s, " ");
     if (t.len == 0 or t.len > UNIT_MAX) return null;
+    // Beside a number, a unit starting with a digit or a separator would read as part of it:
+    // 1 and ",000" shown as "1,000".
+    if (std.ascii.isDigit(t[0]) or t[0] == ',' or t[0] == '.') return null;
+    if (decimal.parse(t) != null) return null; // "-5", "+3": a number, not a unit
     var it = (std.unicode.Utf8View.init(t) catch return null).iterator();
     while (it.nextCodepoint()) |c| {
         if (c < 0x20 or (c >= 0x7F and c <= 0x9F)) return null;
-        if (c == 0x2028 or c == 0x2029) return null; // line and paragraph separators
+        if (invisible(c)) return null;
     }
     return t;
+}
+
+// Characters that draw nothing or reorder the text around them: no unit needs one, and they
+// would make two units look the same or move the value beside them.
+fn invisible(c: u21) bool {
+    return c == 0x00AD or // soft hyphen
+        (c >= 0x200B and c <= 0x200F) or // zero-width space, joiners, direction marks
+        (c >= 0x2028 and c <= 0x202E) or // line and paragraph separators, embeddings, overrides
+        (c >= 0x2060 and c <= 0x2069) or // word joiner, invisible operators, isolates
+        c == 0xFEFF; // zero-width no-break space
 }
 
 pub fn Text(comptime N: usize) type {
@@ -442,13 +456,29 @@ test "a value that isn't a number says only whether it changed" {
     try testing.expect(ea.hash != eb.hash);
 }
 
+test "a unit with an invisible or reordering character, or that reads as digits, is none" {
+    try std.testing.expect(unit_text("\u{200B}C") == null);
+    try std.testing.expect(unit_text("C\u{202E}") == null);
+    try std.testing.expect(unit_text("\u{2066}kg\u{2069}") == null);
+    try std.testing.expect(unit_text("k\u{00AD}g") == null);
+    try std.testing.expect(unit_text("\u{FEFF}%") == null);
+    try std.testing.expect(unit_text(",000") == null);
+    try std.testing.expect(unit_text(".5") == null);
+    try std.testing.expect(unit_text("2x") == null);
+    try std.testing.expectEqualStrings("°C", unit_text("°C").?);
+    try std.testing.expectEqualStrings("km/h", unit_text("km/h").?);
+}
+
 test "a unit is short printable text, trimmed" {
     try testing.expectEqualStrings("\u{b0}C", unit_text(" \u{b0}C ").?);
     try testing.expectEqualStrings("%", unit_text("%").?);
     try testing.expectEqualStrings("km/h", unit_text("km/h").?);
     try testing.expectEqualStrings("\u{b5}s", unit_text("\u{b5}s").?);
-    try testing.expectEqualStrings("123456789012", unit_text("123456789012").?);
-    try testing.expect(unit_text("1234567890123") == null);
+    try testing.expectEqualStrings("kilowatthour", unit_text("kilowatthour").?);
+    try testing.expect(unit_text("kilowatthours") == null);
+    try testing.expect(unit_text("-5") == null);
+    try testing.expect(unit_text("+3") == null);
+    try testing.expect(unit_text("-") != null);
     try testing.expect(unit_text("") == null);
     try testing.expect(unit_text("   ") == null);
     try testing.expect(unit_text("a\nb") == null);

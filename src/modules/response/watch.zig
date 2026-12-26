@@ -219,19 +219,31 @@ fn land(s: *Set, global: bool, job: *const Job, at: i64) bool {
 pub const UnitItem = struct { watch: u8, kind: enum { use, clear } };
 
 // The unit items for a picked value at `path` (a body path), `unit` its text when it would
-// pass as a unit: Use for each other watch not already reading its unit there, Clear for each
-// watch with a picked unit.
-pub fn unit_items(s: *const Set, path: []const u8, unit: ?[]const u8, out: []UnitItem) []UnitItem {
+// pass as a unit: Use for each other watch not already reading its unit there, Clear for a
+// watch with a picked unit when the value is that watch's own or its unit's. None with
+// watching off, in Settings (`global`) or for the request.
+pub fn unit_items(
+    s: *const Set,
+    global: bool,
+    path: []const u8,
+    unit: ?[]const u8,
+    out: []UnitItem,
+) []UnitItem {
     std.debug.assert(out.len >= 2 * watch_set.MAX_WATCHES);
     var n: usize = 0;
-    if (s.off) return out[0..0];
-    if (unit != null) for (s.active(), 0..) |*w, i| {
+    if (!global or s.off) return out[0..0];
+    if (unit) |u| for (s.active(), 0..) |*w, i| {
         if (std.mem.eql(u8, w.path.slice(), path)) continue;
         if (std.mem.eql(u8, w.unit_path.slice(), path)) continue;
+        // The sibling it already reads its unit from: nothing to change.
+        const auto = w.unit_path.n == 0 and std.mem.eql(u8, w.unit.slice(), u);
+        if (auto and watch_extract.is_sibling_path(w.path.slice(), path)) continue;
         out[n] = .{ .watch = @intCast(i), .kind = .use };
         n += 1;
     };
     for (s.active(), 0..) |*w, i| if (w.unit_path.n > 0) {
+        const own = std.mem.eql(u8, w.path.slice(), path);
+        if (!own and !std.mem.eql(u8, w.unit_path.slice(), path)) continue;
         out[n] = .{ .watch = @intCast(i), .kind = .clear };
         n += 1;
     };
@@ -241,7 +253,7 @@ pub fn unit_items(s: *const Set, path: []const u8, unit: ?[]const u8, out: []Uni
 // The unit items of the menu on a picked value, for the request on show.
 pub fn menu_unit_items(app: *App, pick_path: []const u8, unit: ?[]const u8, out: []UnitItem) []UnitItem {
     const s = active(app) orelse return out[0..0];
-    return unit_items(s, body_path(pick_path) orelse return out[0..0], unit, out);
+    return unit_items(s, on(app), body_path(pick_path) orelse return out[0..0], unit, out);
 }
 
 // The name a watch goes by in the menu: the chip's.
@@ -460,27 +472,42 @@ test "a picked unit path keeps the unit it reads, and takes it away when a send 
     try testing.expectEqualStrings("", s.watches[0].unit.slice());
 }
 
-test "the unit items: Use for a unit string on other watches, Clear only when set" {
+test "the unit items: Use for a unit string on other watches, Clear only on its own or its unit" {
     const s = try testing.allocator.create(Set);
     defer testing.allocator.destroy(s);
     s.reset("ws", "r1");
     var buf: [2 * watch_set.MAX_WATCHES]UnitItem = undefined;
-    try testing.expectEqual(@as(usize, 0), unit_items(s, "meta.u", "kg", &buf).len); // no watches
+    try testing.expectEqual(@as(usize, 0), unit_items(s, true, "meta.u", "kg", &buf).len); // none
     _ = s.add("a");
     _ = s.add("meta.u");
-    const uses = unit_items(s, "meta.u", "kg", &buf);
+    const uses = unit_items(s, true, "meta.u", "kg", &buf);
     try testing.expectEqual(@as(usize, 1), uses.len); // never a watch's own path
     try testing.expectEqual(UnitItem{ .watch = 0, .kind = .use }, uses[0]);
-    try testing.expectEqual(@as(usize, 0), unit_items(s, "n", null, &buf).len); // a number
+    try testing.expectEqual(@as(usize, 0), unit_items(s, true, "n", null, &buf).len); // a number
+    try testing.expectEqual(@as(usize, 0), unit_items(s, false, "meta.u", "kg", &buf).len);
+    s.off = true;
+    try testing.expectEqual(@as(usize, 0), unit_items(s, true, "meta.u", "kg", &buf).len);
+    s.off = false;
     try testing.expect(set_unit_path(&s.watches[0], "meta.u", "kg"));
-    const set_now = unit_items(s, "meta.u", "kg", &buf);
+    const set_now = unit_items(s, true, "meta.u", "kg", &buf);
     try testing.expectEqual(@as(usize, 1), set_now.len); // already its unit: Clear only
     try testing.expectEqual(UnitItem{ .watch = 0, .kind = .clear }, set_now[0]);
-    const other = unit_items(s, "meta.v", null, &buf);
-    try testing.expectEqual(@as(usize, 1), other.len);
-    try testing.expectEqual(UnitItem{ .watch = 0, .kind = .clear }, other[0]);
-    const both = unit_items(s, "meta.v", "g", &buf);
-    try testing.expectEqual(@as(usize, 3), both.len);
-    try testing.expectEqual(UnitItem{ .watch = 1, .kind = .use }, both[1]);
-    try testing.expectEqual(UnitItem{ .watch = 0, .kind = .clear }, both[2]);
+    const own = unit_items(s, true, "a", null, &buf);
+    try testing.expectEqual(@as(usize, 1), own.len); // the watched value itself
+    try testing.expectEqual(UnitItem{ .watch = 0, .kind = .clear }, own[0]);
+    try testing.expectEqual(@as(usize, 0), unit_items(s, true, "meta.v", null, &buf).len);
+    // A sibling the other watch already reads its unit from offers no Use for it.
+    _ = s.add("meta.temp");
+    s.watches[2].unit.set("K");
+    const auto = unit_items(s, true, "meta.unit", "K", &buf);
+    try testing.expectEqual(@as(usize, 2), auto.len); // Use for "a" and "meta.u" only
+    try testing.expectEqual(UnitItem{ .watch = 0, .kind = .use }, auto[0]);
+    try testing.expectEqual(UnitItem{ .watch = 1, .kind = .use }, auto[1]);
+    const differs = unit_items(s, true, "meta.unit", "C", &buf);
+    try testing.expectEqual(@as(usize, 3), differs.len); // not what it reads now: offered
+    s.count = 2;
+    const other = unit_items(s, true, "meta.v", "g", &buf);
+    try testing.expectEqual(@as(usize, 2), other.len); // elsewhere: Use for both, no Clear
+    try testing.expectEqual(UnitItem{ .watch = 0, .kind = .use }, other[0]);
+    try testing.expectEqual(UnitItem{ .watch = 1, .kind = .use }, other[1]);
 }

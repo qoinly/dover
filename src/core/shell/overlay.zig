@@ -194,6 +194,12 @@ fn menu_view(f: *Frame, app: *App) ?*Node {
             action_sheet(f, app, "Value", null, resp_pick_items(f, app, off))
         else
             menu(f, app, &app.resp_pick_rect, resp_pick_items(f, app, off)),
+        .resp_pick_unit => |off| if (is_cupertino)
+            pull_down(f, app, app.resp_pick_rect, unit_target_items(f, app, off))
+        else if (is_touch)
+            action_sheet(f, app, "Use as Unit For", null, unit_target_items(f, app, off))
+        else
+            menu(f, app, &app.resp_pick_rect, unit_target_items(f, app, off)),
         // The response tabs that didn't fit the bar, under its "More" tab.
         .resp_sections => menu(f, app, &meta_bar.more_rect, resp_section_items(f, app)),
         // A watched value's card: its ... button.
@@ -268,22 +274,80 @@ fn resp_pick_items(f: *Frame, app: *App, off: usize) []const MenuEntry {
             .icon = if (watched) .eye_slash else .eye,
         },
     }) catch return &.{};
-    var buf: [2 * watch_set.MAX_WATCHES]watch.UnitItem = undefined;
-    for (watch.menu_unit_items(app, path, pick.unit, &buf)) |u| {
-        const name = path_hint(f.arena, watch.short_name(app, u.watch));
-        const use = u.kind == .use;
-        const verb = if (use) "Use as Unit for" else "Clear Unit for";
-        const label = std.fmt.allocPrint(f.arena, "{s} {s}", .{ verb, name }) catch continue;
-        const prefix = if (use) PICK_UNIT_USE else PICK_UNIT_CLEAR;
-        const id = std.fmt.allocPrint(f.arena, "{s}{d}", .{ prefix, u.watch }) catch continue;
-        const icon: zigui.Icon = if (use) .pin else .close_circle;
-        items.append(f.arena, .{ .id = id, .label = label, .icon = icon }) catch {};
-    }
+    unit_entries(f, app, pick, &items);
     return items.items;
 }
 
-const PICK_UNIT_USE = "pick-unit-use:";
-const PICK_UNIT_CLEAR = "pick-unit-clear:";
+// Ids are static: a touch menu's pick lands after the frame that built it.
+fn unit_ids(comptime prefix: []const u8) [watch_set.MAX_WATCHES][]const u8 {
+    var out: [watch_set.MAX_WATCHES][]const u8 = undefined;
+    for (&out, 0..) |*id, i| id.* = prefix ++ std.fmt.comptimePrint("{d}", .{i});
+    return out;
+}
+const UNIT_USE_IDS = unit_ids("pick-unit-use:");
+const UNIT_CLEAR_IDS = unit_ids("pick-unit-clear:");
+const PICK_UNIT_MORE = "pick-unit-more";
+
+// Use as Unit and Clear Unit on a picked value. With more than one watch to choose from, Use
+// is one row: a submenu on the desktop, a second menu on a phone (its rows unit_target_items).
+fn unit_entries(f: *Frame, app: *App, pick: body_view.Picked, items: *std.ArrayList(MenuEntry)) void {
+    var buf: [2 * watch_set.MAX_WATCHES]watch.UnitItem = undefined;
+    const all = watch.menu_unit_items(app, pick.path, pick.unit, &buf);
+    var uses: usize = 0;
+    var first: usize = 0;
+    for (all) |u| if (u.kind == .use) {
+        if (uses == 0) first = u.watch;
+        uses += 1;
+    };
+    if (uses == 1) {
+        const name = path_hint(f.arena, watch.short_name(app, first));
+        const label = std.fmt.allocPrint(f.arena, "Use as Unit for {s}", .{name}) catch "";
+        if (label.len > 0) items.append(f.arena, .{
+            .id = UNIT_USE_IDS[first],
+            .label = label,
+            .icon = .pin,
+        }) catch {};
+    } else if (uses > 1) {
+        if (is_touch) {
+            items.append(f.arena, .{ .id = PICK_UNIT_MORE, .label = "Use as Unit\u{2026}", .icon = .pin }) catch {};
+        } else {
+            items.append(f.arena, .{
+                .kind = .submenu,
+                .label = "Use as Unit For",
+                .icon = .pin,
+                .children = unit_targets(f, app, all),
+            }) catch {};
+        }
+    }
+    for (all) |u| if (u.kind == .clear) {
+        const name = path_hint(f.arena, watch.short_name(app, u.watch));
+        const label = std.fmt.allocPrint(f.arena, "Clear Unit for {s}", .{name}) catch continue;
+        items.append(f.arena, .{
+            .id = UNIT_CLEAR_IDS[u.watch],
+            .label = label,
+            .icon = .close_circle,
+        }) catch {};
+    };
+}
+
+// The watches a picked value can be the unit of, by the names their chips show.
+fn unit_targets(f: *Frame, app: *App, all: []const watch.UnitItem) []const MenuEntry {
+    var out: std.ArrayList(MenuEntry) = .empty;
+    for (all) |u| if (u.kind == .use) {
+        out.append(f.arena, .{
+            .id = UNIT_USE_IDS[u.watch],
+            .label = path_hint(f.arena, watch.short_name(app, u.watch)),
+        }) catch {};
+    };
+    return out.items;
+}
+
+// A phone's second menu, from Use as Unit...: the watches to choose from.
+fn unit_target_items(f: *Frame, app: *App, off: usize) []const MenuEntry {
+    const pick = body_view.picked(f.arena, app, off) orelse return &.{};
+    var buf: [2 * watch_set.MAX_WATCHES]watch.UnitItem = undefined;
+    return unit_targets(f, app, watch.menu_unit_items(app, pick.path, pick.unit, &buf));
+}
 
 fn path_hint(a: std.mem.Allocator, path: []const u8) []const u8 {
     const max = 22;
@@ -535,20 +599,21 @@ fn on_select(app: *App, id: []const u8) void {
         return;
     }
 
+    if (which == .resp_pick_unit) {
+        const off = which.resp_pick_unit;
+        for (UNIT_USE_IDS, 0..) |u, i| if (std.mem.eql(u8, id, u)) return body_view.pick_unit(app, off, i);
+        return;
+    }
+
     if (which == .resp_pick) {
         const off = which.resp_pick;
         if (std.mem.eql(u8, id, "pick-assert")) return body_view.pick_action(app, off, .assert);
         if (std.mem.eql(u8, id, "pick-copy-value")) return body_view.pick_action(app, off, .copy_value);
         if (std.mem.eql(u8, id, "pick-copy-path")) return body_view.pick_action(app, off, .copy_path);
         if (std.mem.eql(u8, id, "pick-watch")) return body_view.pick_action(app, off, .watch);
-        if (std.mem.startsWith(u8, id, PICK_UNIT_USE)) {
-            const i = std.fmt.parseInt(u8, id[PICK_UNIT_USE.len..], 10) catch return;
-            return body_view.pick_unit(app, off, i);
-        }
-        if (std.mem.startsWith(u8, id, PICK_UNIT_CLEAR)) {
-            const i = std.fmt.parseInt(u8, id[PICK_UNIT_CLEAR.len..], 10) catch return;
-            return watch.clear_unit(app, i);
-        }
+        if (std.mem.eql(u8, id, PICK_UNIT_MORE)) return open(app, .{ .resp_pick_unit = off });
+        for (UNIT_USE_IDS, 0..) |u, i| if (std.mem.eql(u8, id, u)) return body_view.pick_unit(app, off, i);
+        for (UNIT_CLEAR_IDS, 0..) |u, i| if (std.mem.eql(u8, id, u)) return watch.clear_unit(app, i);
         return;
     }
 
