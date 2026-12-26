@@ -10,7 +10,7 @@ pub const MAX_WATCHES = 8;
 pub const MAX_ENTRIES = 200;
 pub const VALUE_MAX = 64;
 pub const PATH_MAX = 192;
-pub const UNIT_MAX = 8;
+pub const UNIT_MAX = 12;
 pub const ID_MAX = 64;
 
 comptime {
@@ -83,6 +83,18 @@ pub fn utf8_cut(s: []const u8, max: usize) []const u8 {
     return s[0..n];
 }
 
+// `s` as a unit, trimmed of spaces: printable UTF-8 of at most UNIT_MAX bytes, or null.
+pub fn unit_text(s: []const u8) ?[]const u8 {
+    const t = std.mem.trim(u8, s, " ");
+    if (t.len == 0 or t.len > UNIT_MAX) return null;
+    var it = (std.unicode.Utf8View.init(t) catch return null).iterator();
+    while (it.nextCodepoint()) |c| {
+        if (c < 0x20 or (c >= 0x7F and c <= 0x9F)) return null;
+        if (c == 0x2028 or c == 0x2029) return null; // line and paragraph separators
+    }
+    return t;
+}
+
 pub fn Text(comptime N: usize) type {
     return struct {
         b: [N]u8 = undefined,
@@ -102,8 +114,11 @@ pub fn Text(comptime N: usize) type {
 pub const Watch = struct {
     // The body path the value is read at: "data.items[0].amount" ("" is the whole body).
     path: Text(PATH_MAX) = .{},
-    // A sibling "currency" the value was sent with ("IDR"), shown beside it.
+    // The unit shown beside the value ("IDR", "°C"): read from `unit_path` when one was
+    // picked, else from a sibling such as "currency" or "<leaf>_unit".
     unit: Text(UNIT_MAX) = .{},
+    // A body path the unit is read at on every send; empty, the sibling rule applies.
+    unit_path: Text(PATH_MAX) = .{},
     entries: [MAX_ENTRIES]Entry = undefined,
     count: u16 = 0,
     // Older sends were dropped to keep the newest MAX_ENTRIES: the oldest kept is not the first.
@@ -199,6 +214,7 @@ pub const Set = struct {
             const last: i64 = if (w.count > 0) w.entries[w.count - 1].at_ms else floor;
             for (mw.history()) |e| if (e.at_ms > last) w.record(e);
             if (mw.unit.n > 0) w.unit = mw.unit;
+            if (mw.unit_path.n > 0) w.unit_path = mw.unit_path;
         }
     }
 };
@@ -424,6 +440,24 @@ test "a value that isn't a number says only whether it changed" {
     const eb = Entry.of(0, &long_b);
     try testing.expectEqualStrings(ea.value(), eb.value());
     try testing.expect(ea.hash != eb.hash);
+}
+
+test "a unit is short printable text, trimmed" {
+    try testing.expectEqualStrings("\u{b0}C", unit_text(" \u{b0}C ").?);
+    try testing.expectEqualStrings("%", unit_text("%").?);
+    try testing.expectEqualStrings("km/h", unit_text("km/h").?);
+    try testing.expectEqualStrings("\u{b5}s", unit_text("\u{b5}s").?);
+    try testing.expectEqualStrings("123456789012", unit_text("123456789012").?);
+    try testing.expect(unit_text("1234567890123") == null);
+    try testing.expect(unit_text("") == null);
+    try testing.expect(unit_text("   ") == null);
+    try testing.expect(unit_text("a\nb") == null);
+    try testing.expect(unit_text("a\tb") == null);
+    try testing.expect(unit_text("a\x00") == null);
+    try testing.expect(unit_text("a\x7f") == null);
+    try testing.expect(unit_text("a\u{85}") == null);
+    try testing.expect(unit_text("\xc3(") == null);
+    try testing.expect(unit_text("\xff") == null);
 }
 
 test "a cut never splits a character" {

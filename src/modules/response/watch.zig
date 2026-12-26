@@ -10,6 +10,7 @@ const sealed = @import("../../store/sealed.zig");
 const watch_set = @import("watch_set.zig");
 const watch_file = @import("watch_file.zig");
 const watch_extract = @import("watch_extract.zig");
+const watch_text = @import("watch_text.zig");
 const Set = watch_set.Set;
 const Entry = watch_set.Entry;
 pub const Job = watch_extract.Job;
@@ -207,11 +208,78 @@ fn land(s: *Set, global: bool, job: *const Job, at: i64) bool {
         var e = got.entry;
         e.at_ms = at;
         w.record(e);
-        if (got.unit.len > 0) w.unit.set(got.unit);
+        if (got.unit) |u| w.unit.set(u);
         any = true;
     }
     std.debug.assert(s.count <= watch_set.MAX_WATCHES);
     return any;
+}
+
+// A unit menu item on a picked value: one per watch it applies to.
+pub const UnitItem = struct { watch: u8, kind: enum { use, clear } };
+
+// The unit items for a picked value at `path` (a body path), `unit` its text when it would
+// pass as a unit: Use for each other watch not already reading its unit there, Clear for each
+// watch with a picked unit.
+pub fn unit_items(s: *const Set, path: []const u8, unit: ?[]const u8, out: []UnitItem) []UnitItem {
+    std.debug.assert(out.len >= 2 * watch_set.MAX_WATCHES);
+    var n: usize = 0;
+    if (s.off) return out[0..0];
+    if (unit != null) for (s.active(), 0..) |*w, i| {
+        if (std.mem.eql(u8, w.path.slice(), path)) continue;
+        if (std.mem.eql(u8, w.unit_path.slice(), path)) continue;
+        out[n] = .{ .watch = @intCast(i), .kind = .use };
+        n += 1;
+    };
+    for (s.active(), 0..) |*w, i| if (w.unit_path.n > 0) {
+        out[n] = .{ .watch = @intCast(i), .kind = .clear };
+        n += 1;
+    };
+    return out[0..n];
+}
+
+// The unit items of the menu on a picked value, for the request on show.
+pub fn menu_unit_items(app: *App, pick_path: []const u8, unit: ?[]const u8, out: []UnitItem) []UnitItem {
+    const s = active(app) orelse return out[0..0];
+    return unit_items(s, body_path(pick_path) orelse return out[0..0], unit, out);
+}
+
+// The name a watch goes by in the menu: the chip's.
+pub fn short_name(app: *App, i: usize) []const u8 {
+    const s = active(app) orelse return "";
+    if (i >= s.count) return "";
+    return watch_text.short_path(s.watches[i].path.slice());
+}
+
+// Watch `i` reads its unit at `path` from now on, starting with `unit`, the value there now.
+fn set_unit_path(w: *watch_set.Watch, path: []const u8, unit: []const u8) bool {
+    if (path.len > watch_set.PATH_MAX) return false;
+    if (std.mem.eql(u8, w.path.slice(), path)) return false;
+    const u = watch_set.unit_text(unit) orelse return false;
+    w.unit_path.set(path);
+    w.unit.set(u);
+    return true;
+}
+
+// The menu's Use as Unit: the picked string becomes watch `i`'s unit at once, and is read
+// from the same path on every later send.
+pub fn use_unit(app: *App, i: usize, pick_path: []const u8, unit: []const u8) void {
+    const s = active(app) orelse return;
+    if (i >= s.count) return;
+    const path = body_path(pick_path) orelse return;
+    if (!set_unit_path(&s.watches[i], path, unit)) return;
+    save(app, s);
+    app.toast("Unit set", .success);
+}
+
+// Clear Unit: back to the sibling rule, from the next send.
+pub fn clear_unit(app: *App, i: usize) void {
+    const s = active(app) orelse return;
+    if (i >= s.count) return;
+    s.watches[i].unit_path = .{};
+    s.watches[i].unit = .{};
+    save(app, s);
+    app.toast("Unit cleared", .default);
 }
 
 fn save_active(app: *App) void {
@@ -373,4 +441,46 @@ test "with watching off, for the request or in Settings, a send records nothing"
     try testing.expect(!land(s, true, &none, 1)); // a send that captured nothing
     try testing.expect(land(s, true, &job, 1));
     try testing.expectEqual(@as(u16, 1), s.watches[0].count);
+}
+
+test "a picked unit path keeps the unit it reads, and takes it away when a send lacks it" {
+    const s = try testing.allocator.create(Set);
+    defer testing.allocator.destroy(s);
+    s.reset("ws", "r1");
+    _ = s.add("t");
+    try testing.expect(!set_unit_path(&s.watches[0], "t", "x")); // its own path
+    try testing.expect(!set_unit_path(&s.watches[0], "u", "a\nb"));
+    try testing.expect(set_unit_path(&s.watches[0], "meta.u", " °C "));
+    try testing.expectEqualStrings("°C", s.watches[0].unit.slice());
+    const with = found_job(s, "{\"t\": 1, \"unit\": \"K\", \"meta\": {\"u\": \"°F\"}}");
+    try testing.expect(land(s, true, &with, 1));
+    try testing.expectEqualStrings("°F", s.watches[0].unit.slice());
+    const without = found_job(s, "{\"t\": 2, \"unit\": \"K\"}");
+    try testing.expect(land(s, true, &without, 2));
+    try testing.expectEqualStrings("", s.watches[0].unit.slice());
+}
+
+test "the unit items: Use for a unit string on other watches, Clear only when set" {
+    const s = try testing.allocator.create(Set);
+    defer testing.allocator.destroy(s);
+    s.reset("ws", "r1");
+    var buf: [2 * watch_set.MAX_WATCHES]UnitItem = undefined;
+    try testing.expectEqual(@as(usize, 0), unit_items(s, "meta.u", "kg", &buf).len); // no watches
+    _ = s.add("a");
+    _ = s.add("meta.u");
+    const uses = unit_items(s, "meta.u", "kg", &buf);
+    try testing.expectEqual(@as(usize, 1), uses.len); // never a watch's own path
+    try testing.expectEqual(UnitItem{ .watch = 0, .kind = .use }, uses[0]);
+    try testing.expectEqual(@as(usize, 0), unit_items(s, "n", null, &buf).len); // a number
+    try testing.expect(set_unit_path(&s.watches[0], "meta.u", "kg"));
+    const set_now = unit_items(s, "meta.u", "kg", &buf);
+    try testing.expectEqual(@as(usize, 1), set_now.len); // already its unit: Clear only
+    try testing.expectEqual(UnitItem{ .watch = 0, .kind = .clear }, set_now[0]);
+    const other = unit_items(s, "meta.v", null, &buf);
+    try testing.expectEqual(@as(usize, 1), other.len);
+    try testing.expectEqual(UnitItem{ .watch = 0, .kind = .clear }, other[0]);
+    const both = unit_items(s, "meta.v", "g", &buf);
+    try testing.expectEqual(@as(usize, 3), both.len);
+    try testing.expectEqual(UnitItem{ .watch = 1, .kind = .use }, both[1]);
+    try testing.expectEqual(UnitItem{ .watch = 0, .kind = .clear }, both[2]);
 }

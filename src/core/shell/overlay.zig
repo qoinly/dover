@@ -27,6 +27,7 @@ const watch = @import("../../modules/response/watch.zig");
 const watch_pop = @import("../../modules/response/watch_pop.zig");
 const watch_modal = @import("../../modules/response/watch_modal.zig");
 const watch_sheet = @import("../../modules/response/watch_sheet.zig");
+const watch_set = @import("../../modules/response/watch_set.zig");
 const meta_bar = @import("../../modules/response/meta_bar.zig");
 const ResponseSection = @import("../../modules/response/response_section.zig").ResponseSection;
 const headers_view = @import("../../modules/response/headers_view.zig");
@@ -252,10 +253,12 @@ fn resp_header_items() []const MenuEntry {
 
 // A picked value's actions. The desktop shows the path beside Copy Path, cut to fit.
 fn resp_pick_items(f: *Frame, app: *App, off: usize) []const MenuEntry {
-    const path = body_view.pick_path(f.arena, app, off) orelse "";
+    const pick = body_view.picked(f.arena, app, off) orelse body_view.Picked{ .path = "", .unit = null };
+    const path = pick.path;
     const hint = if (is_touch) "" else path_hint(f.arena, watch.body_path(path) orelse path);
     const watched = watch.is_watched(app, path);
-    const items = [_]MenuEntry{
+    var items: std.ArrayList(MenuEntry) = .empty;
+    items.appendSlice(f.arena, &.{
         .{ .id = "pick-copy-value", .label = "Copy Value", .icon = .copy },
         .{ .id = "pick-copy-path", .label = "Copy Path", .icon = .braces, .shortcut = hint },
         .{ .id = "pick-assert", .label = "Add Assertion", .icon = .check_circle },
@@ -264,14 +267,28 @@ fn resp_pick_items(f: *Frame, app: *App, off: usize) []const MenuEntry {
             .label = if (watched) "Stop Watching" else "Watch Value",
             .icon = if (watched) .eye_slash else .eye,
         },
-    };
-    return f.arena.dupe(MenuEntry, &items) catch &.{};
+    }) catch return &.{};
+    var buf: [2 * watch_set.MAX_WATCHES]watch.UnitItem = undefined;
+    for (watch.menu_unit_items(app, path, pick.unit, &buf)) |u| {
+        const name = path_hint(f.arena, watch.short_name(app, u.watch));
+        const use = u.kind == .use;
+        const verb = if (use) "Use as Unit for" else "Clear Unit for";
+        const label = std.fmt.allocPrint(f.arena, "{s} {s}", .{ verb, name }) catch continue;
+        const prefix = if (use) PICK_UNIT_USE else PICK_UNIT_CLEAR;
+        const id = std.fmt.allocPrint(f.arena, "{s}{d}", .{ prefix, u.watch }) catch continue;
+        const icon: zigui.Icon = if (use) .pin else .close_circle;
+        items.append(f.arena, .{ .id = id, .label = label, .icon = icon }) catch {};
+    }
+    return items.items;
 }
+
+const PICK_UNIT_USE = "pick-unit-use:";
+const PICK_UNIT_CLEAR = "pick-unit-clear:";
 
 fn path_hint(a: std.mem.Allocator, path: []const u8) []const u8 {
     const max = 22;
     if (path.len <= max) return path;
-    const cut = @import("../../modules/response/watch_set.zig").utf8_cut(path, max);
+    const cut = watch_set.utf8_cut(path, max);
     return std.fmt.allocPrint(a, "{s}\u{2026}", .{cut}) catch "";
 }
 
@@ -524,6 +541,14 @@ fn on_select(app: *App, id: []const u8) void {
         if (std.mem.eql(u8, id, "pick-copy-value")) return body_view.pick_action(app, off, .copy_value);
         if (std.mem.eql(u8, id, "pick-copy-path")) return body_view.pick_action(app, off, .copy_path);
         if (std.mem.eql(u8, id, "pick-watch")) return body_view.pick_action(app, off, .watch);
+        if (std.mem.startsWith(u8, id, PICK_UNIT_USE)) {
+            const i = std.fmt.parseInt(u8, id[PICK_UNIT_USE.len..], 10) catch return;
+            return body_view.pick_unit(app, off, i);
+        }
+        if (std.mem.startsWith(u8, id, PICK_UNIT_CLEAR)) {
+            const i = std.fmt.parseInt(u8, id[PICK_UNIT_CLEAR.len..], 10) catch return;
+            return watch.clear_unit(app, i);
+        }
         return;
     }
 

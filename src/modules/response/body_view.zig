@@ -10,6 +10,7 @@ const model = @import("../../model/root.zig");
 
 const overlay = @import("../../core/shell/overlay.zig");
 const watch = @import("watch.zig");
+const watch_set = @import("watch_set.zig");
 const fonts = @import("../../core/theme/fonts.zig");
 const MONO = fonts.mono;
 
@@ -74,7 +75,7 @@ fn on_pick_value(ctx: ?*anyopaque, offset: usize) void {
     defer arena.deinit();
     // Only a value opens the menu; a tap on punctuation or a key does nothing.
     const hit = pick_at(arena.allocator(), text, offset) orelse return;
-    remember_path(app.editors.resp_rev, offset, hit.path);
+    remember(app.editors.resp_rev, offset, hit);
     overlay.open_resp_pick(app, offset);
 }
 
@@ -85,8 +86,11 @@ var menu_rev: u64 = std.math.maxInt(u64);
 var menu_off: usize = 0;
 var menu_path_buf: [1024]u8 = undefined;
 var menu_path_len: usize = 0;
+var menu_unit_buf: [watch_set.UNIT_MAX]u8 = undefined;
+var menu_unit_len: ?usize = null;
 
-fn remember_path(rev: u64, offset: usize, path: []const u8) void {
+fn remember(rev: u64, offset: usize, hit: Hit) void {
+    const path = hit.path;
     std.debug.assert(path.len > 0);
     if (path.len > menu_path_buf.len) {
         menu_rev = std.math.maxInt(u64); // too long to keep: found again when asked
@@ -94,22 +98,44 @@ fn remember_path(rev: u64, offset: usize, path: []const u8) void {
     }
     @memcpy(menu_path_buf[0..path.len], path);
     menu_path_len = path.len;
+    menu_unit_len = null;
+    if (hit.unit) |u| {
+        std.debug.assert(u.len <= menu_unit_buf.len);
+        @memcpy(menu_unit_buf[0..u.len], u);
+        menu_unit_len = u.len;
+    }
     menu_rev = rev;
     menu_off = offset;
 }
 
 pub const PickAction = enum { assert, copy_value, copy_path, watch };
 
-// The assertion path of the value at `offset` ("res.body.a[0]"), for the menu's labels.
-pub fn pick_path(a: std.mem.Allocator, app: *App, offset: usize) ?[]const u8 {
+pub const Picked = struct { path: []const u8, unit: ?[]const u8 };
+
+// The assertion path of the value at `offset` ("res.body.a[0]"), for the menu's labels, and
+// its text when it is a string that would pass as a unit.
+pub fn picked(a: std.mem.Allocator, app: *App, offset: usize) ?Picked {
     const rev = app.editors.resp_rev;
-    if (rev == menu_rev and offset == menu_off) return menu_path_buf[0..menu_path_len];
+    if (rev == menu_rev and offset == menu_off) {
+        const unit = if (menu_unit_len) |n| menu_unit_buf[0..n] else null;
+        return .{ .path = menu_path_buf[0..menu_path_len], .unit = unit };
+    }
     const text = app.editors.resp.buf.slice();
     if (offset >= text.len) return null;
     const hit = pick_at(a, text, offset) orelse return null;
     std.debug.assert(hit.path.len > 0);
-    remember_path(rev, offset, hit.path);
-    return hit.path;
+    remember(rev, offset, hit);
+    return .{ .path = hit.path, .unit = hit.unit };
+}
+
+// Use as Unit: the string at `offset` becomes watch `i`'s unit, read from its path from now on.
+pub fn pick_unit(app: *App, offset: usize, i: usize) void {
+    const text = app.editors.resp.buf.slice();
+    if (offset >= text.len) return;
+    var arena = std.heap.ArenaAllocator.init(app.sys.gpa);
+    defer arena.deinit();
+    const hit = pick_at(arena.allocator(), text, offset) orelse return;
+    watch.use_unit(app, i, hit.path, hit.unit orelse return);
 }
 
 // What a tapped or clicked value is used for: an assertion on it, or its value or path copied.
@@ -184,7 +210,7 @@ fn value_at(app: *App, offset: usize) ?[2]u32 {
     };
 }
 
-const Hit = struct { path: []const u8, value: []const u8, raw: []const u8 };
+const Hit = struct { path: []const u8, value: []const u8, raw: []const u8, unit: ?[]const u8 };
 
 // A raw scalar that JSON writes as a number (not a string, true, false or null).
 fn is_number(raw: []const u8) bool {
@@ -207,7 +233,15 @@ fn pick_at(a: std.mem.Allocator, text: []const u8, offset: usize) ?Hit {
     };
     std.debug.assert(w.found_depth <= PICK_DEPTH);
     std.debug.assert(v.len > 0);
-    return .{ .path = path.items, .value = scalar_value(a, v), .raw = v };
+    return .{ .path = path.items, .value = scalar_value(a, v), .raw = v, .unit = raw_unit(a, v) };
+}
+
+// A raw JSON string's text when it would pass as a unit; not a number or any other scalar.
+fn raw_unit(a: std.mem.Allocator, raw: []const u8) ?[]const u8 {
+    std.debug.assert(raw.len > 0);
+    if (raw[0] != '"') return null;
+    const s = std.json.parseFromSliceLeaky([]const u8, a, raw, .{}) catch return null;
+    return watch_set.unit_text(s);
 }
 
 // Nesting a click looks through: deeper than this the walk gives up rather than run the stack
@@ -369,6 +403,28 @@ test "pick_at: resolves the value + path under a byte offset" {
     // offset on a key, not a value: no hit
     const at_key = std.mem.indexOf(u8, text, "\"name\"").? + 1;
     try testing.expect(pick_at(a, text, at_key) == null);
+}
+
+test "a picked string offers itself as a unit; a number or a string that isn't one doesn't" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text =
+        \\{ "t": 21, "u": " \u00b0C ", "pct": "%", "s": "a\nb", "long": "1234567890123", "q": "12" }
+    ;
+    const at = struct {
+        fn f(al: std.mem.Allocator, body: []const u8, key: []const u8) ?[]const u8 {
+            const k = std.mem.indexOf(u8, body, key).?;
+            const v = std.mem.indexOfScalarPos(u8, body, k + key.len, ':').? + 2;
+            return pick_at(al, body, v).?.unit;
+        }
+    }.f;
+    try testing.expectEqualStrings("°C", at(a, text, "\"u\"").?);
+    try testing.expectEqualStrings("%", at(a, text, "\"pct\"").?);
+    try testing.expectEqualStrings("12", at(a, text, "\"q\"").?);
+    try testing.expect(at(a, text, "\"t\"") == null);
+    try testing.expect(at(a, text, "\"s\"") == null);
+    try testing.expect(at(a, text, "\"long\"") == null);
 }
 
 // A click deep inside a body of a hundred thousand open brackets gives up at PICK_DEPTH instead of

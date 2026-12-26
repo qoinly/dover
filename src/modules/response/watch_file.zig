@@ -108,7 +108,9 @@ pub fn decode(doc: anytype, set: *Set) void {
         if (set.add(t.get_string("path") orelse continue) != .added) continue;
         map[k] = set.count - 1;
         const w = &set.watches[set.count - 1];
-        w.unit.set(t.get_string("unit") orelse "");
+        if (ws_mod.unit_text(t.get_string("unit") orelse "")) |u| w.unit.set(u);
+        const up = t.get_string("unit_path") orelse "";
+        if (up.len <= ws_mod.PATH_MAX and !std.mem.eql(u8, up, w.path.slice())) w.unit_path.set(up);
         w.trimmed = t.get_bool("trimmed") orelse false;
     }
     // A watch holds at most MAX_ENTRIES; a file with more keeps the newest only, skipped over
@@ -163,6 +165,7 @@ pub fn encode(w: *Writer, set: *const Set) !void {
         try w.array("watch");
         try w.string("path", watch.path.slice());
         if (watch.unit.n > 0) try w.string("unit", watch.unit.slice());
+        if (watch.unit_path.n > 0) try w.string("unit_path", watch.unit_path.slice());
         if (watch.trimmed) try w.boolean("trimmed", true);
     }
     for (set.active(), 0..) |*watch, i| for (watch.history()) |*e| {
@@ -260,6 +263,7 @@ test "watched values come back after a restart, sealed, exact, with the request'
     s.cards = true;
     try testing.expectEqual(ws_mod.Added.added, s.add("data.accountInfos[0].amount.value"));
     s.watches[0].unit.set("IDR");
+    s.watches[0].unit_path.set("data.accountInfos[0].amount.currency");
     s.watches[0].record(Entry.of(1000, "139968742901.00"));
     s.watches[0].record(Entry.of(121_000, "139968742401.00"));
     try testing.expectEqual(ws_mod.Added.added, s.add("status"));
@@ -283,6 +287,7 @@ test "watched values come back after a restart, sealed, exact, with the request'
     const amount = &back.watches[0];
     try testing.expectEqualStrings("data.accountInfos[0].amount.value", amount.path.slice());
     try testing.expectEqualStrings("IDR", amount.unit.slice());
+    try testing.expectEqualStrings("data.accountInfos[0].amount.currency", amount.unit_path.slice());
     try testing.expectEqualStrings("139968742401.00", amount.entries[1].value());
     try testing.expectEqual(@as(i64, 121_000), amount.entries[1].at_ms);
     try testing.expectEqual(s.watches[0].entries[1].hash, amount.entries[1].hash);
@@ -407,4 +412,51 @@ test "a file with far too many entries keeps the newest 200 per watch" {
     try testing.expectEqual(@as(u16, ws_mod.MAX_ENTRIES), w.count);
     try testing.expectEqualStrings("4800", w.entries[0].value());
     try testing.expectEqualStrings("4999", w.entries[ws_mod.MAX_ENTRIES - 1].value());
+}
+
+test "a picked unit path comes back from the file, and a file from before it still reads" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sets = try testing.allocator.alloc(Set, 2);
+    defer testing.allocator.free(sets);
+    const s = &sets[0];
+    s.reset("ws", "r");
+    _ = s.add("data.temp");
+    s.watches[0].unit.set("°C");
+    s.watches[0].unit_path.set("data.meta[0].scale");
+    s.watches[0].record(Entry.of(1, "21.5"));
+    _ = s.add("data.n");
+    var buf: std.ArrayList(u8) = .empty;
+    var w = Writer{ .buf = &buf, .gpa = a };
+    try encode(&w, s);
+    const back = &sets[1];
+    back.reset("ws", "r");
+    decode(try reader.parse(a, buf.items), back);
+    try testing.expectEqual(@as(u8, 2), back.count);
+    try testing.expectEqualStrings("°C", back.watches[0].unit.slice());
+    try testing.expectEqualStrings("data.meta[0].scale", back.watches[0].unit_path.slice());
+    try testing.expectEqualStrings("21.5", back.watches[0].entries[0].value());
+    try testing.expectEqual(@as(u8, 0), back.watches[1].unit_path.n);
+
+    const old =
+        \\[request]
+        \\cards = true
+        \\
+        \\[[watch]]
+        \\path = "amount.value"
+        \\unit = "IDR"
+        \\
+        \\[[entry]]
+        \\w = 0
+        \\at = 5
+        \\v = "10.00"
+    ;
+    back.reset("ws", "r");
+    decode(try reader.parse(a, old), back);
+    try testing.expect(back.cards);
+    try testing.expectEqual(@as(u8, 1), back.count);
+    try testing.expectEqualStrings("IDR", back.watches[0].unit.slice());
+    try testing.expectEqual(@as(u8, 0), back.watches[0].unit_path.n);
+    try testing.expectEqualStrings("10.00", back.watches[0].entries[0].value());
 }
