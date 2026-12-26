@@ -10,8 +10,8 @@ const Text = watch_set.Text;
 
 pub const Job = struct {
     count: u8 = 0,
-    paths: [watch_set.MAX_WATCHES]Text(watch_set.PATH_MAX) = undefined,
-    unit_paths: [watch_set.MAX_WATCHES]Text(watch_set.PATH_MAX) = undefined,
+    paths: [watch_set.MAX_WATCHES]Text(watch_set.PATH_MAX) = @splat(.{}),
+    unit_paths: [watch_set.MAX_WATCHES]Text(watch_set.PATH_MAX) = @splat(.{}),
     // Filled by run():
     found: [watch_set.MAX_WATCHES]bool = @splat(false),
     entries: [watch_set.MAX_WATCHES]Entry = undefined,
