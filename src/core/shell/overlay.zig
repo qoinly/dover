@@ -27,7 +27,6 @@ const watch = @import("../../modules/response/watch.zig");
 const watch_pop = @import("../../modules/response/watch_pop.zig");
 const watch_modal = @import("../../modules/response/watch_modal.zig");
 const watch_sheet = @import("../../modules/response/watch_sheet.zig");
-const watch_history = @import("../../modules/response/watch_history.zig");
 const meta_bar = @import("../../modules/response/meta_bar.zig");
 const ResponseSection = @import("../../modules/response/response_section.zig").ResponseSection;
 const headers_view = @import("../../modules/response/headers_view.zig");
@@ -110,7 +109,6 @@ fn chain(f: *Frame, app: *App) ?*Node {
     if (save_request_dialog.view(f, app)) |n| return n;
     if (save_example_dialog.view(f, app)) |n| return n;
     if (share_image.view(f, app)) |n| return n;
-    if (watch_history.view(f, app)) |n| return n;
     if (watch_modal.view(f, app)) |n| return n;
     if (is_touch) if (watch_sheet.view(f, app)) |n| return n;
     if (import_values.view(f, app)) |n| return n; // above the import dialog that led to it

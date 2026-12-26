@@ -312,7 +312,9 @@ fn detail(
         }),
         zigui.col(.{ .width = pad, .shrink = 0 }, &.{}),
     })) catch {};
-    const fit: watch_history.Fit = .narrow;
+    // Wide enough, every column of the history, Per minute included; else four, and the
+    // figures above carry the rate.
+    const fit: watch_history.Fit = if (width >= watch_history.WIDE_MIN) .wide else .narrow;
     var table: std.ArrayList(*Node) = .empty;
     table.append(a, watch_history.table_head(a, t, fit)) catch {};
     table.appendSlice(a, watch_history.rows(a, t, w, day, null, fit)) catch {};

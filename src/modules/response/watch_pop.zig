@@ -32,11 +32,6 @@ pub fn reset() void {
     scroll = .{};
 }
 
-fn open_history(app: *App) void {
-    app.close_menu();
-    watch_history.open(app, 0);
-}
-
 fn expand(app: *App) void {
     watch_modal.open(app, 0);
 }
@@ -117,12 +112,6 @@ fn header(a: std.mem.Allocator, t: *const Theme, s: *const Set) *Node {
     }, &.{
         zigui.text("Watched values", .{ .size = 13, .weight = .semi_bold, .color = t.foreground }),
         zigui.spacer(),
-        zigui.button("History", .{
-            .variant = .ghost,
-            .size = .sm,
-            .icon = .clock,
-            .on_click = zigui.on(App, open_history),
-        }),
         zigui.button("Hide", .{
             .variant = .ghost,
             .size = .sm,

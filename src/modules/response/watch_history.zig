@@ -1,110 +1,22 @@
 const std = @import("std");
-const builtin = @import("builtin");
 const zigui = @import("zigui");
-const Frame = zigui.Frame;
 const Node = zigui.Node;
 const Theme = zigui.Theme;
 const App = @import("../../app.zig").App;
-const modal = @import("../../core/widget/modal.zig");
 const fonts = @import("../../core/theme/fonts.zig");
 const format = @import("format.zig");
-const color_maps = @import("../../core/theme/color_maps.zig");
-const watch = @import("watch.zig");
 const watch_set = @import("watch_set.zig");
 const watch_text = @import("watch_text.zig");
 const watch_ui = @import("watch_ui.zig");
 const Watch = watch_set.Watch;
 
-// One watched value's whole history on the desktop, newest first: when each send ran, what it
-// returned, the change from the send before, the time between them and the change per minute.
-// The popover's History opens it; a phone shows the history in its sheet (watch_sheet.zig).
+// A watched value's history as table rows, newest first: when each send ran, what it returned,
+// the change from the send before, the time between them and the change per minute. The
+// expanded modal (watch_modal.zig) shows it on the desktop; a phone's sheet (watch_sheet.zig)
+// lists the same rows.
 
-const is_touch = builtin.abi.isAndroid() or builtin.os.tag == .ios;
 const MONO = fonts.mono;
 const DASH = "\u{2014}";
-const SUBTITLE = "Every send of this request: when it ran, the value it returned, and how it " ++
-    "changed from the last send.";
-
-var shown = false;
-// The watch is found again by its path each frame: the set under it can change (a send, a
-// Stop Watching), and an index would then point at another value.
-var path_buf: [watch_set.PATH_MAX]u8 = undefined;
-var path_len: usize = 0;
-var scroll: zigui.ScrollState = .{};
-
-pub fn is_open() bool {
-    return shown;
-}
-
-pub fn open(app: *App, i: usize) void {
-    const s = watch.active(app) orelse return;
-    if (i >= s.count) return;
-    const p = s.watches[i].path.slice();
-    @memcpy(path_buf[0..p.len], p);
-    path_len = p.len;
-    scroll = .{};
-    shown = true;
-}
-
-pub fn close(_: *App) void {
-    shown = false;
-}
-
-fn watched(app: *App) ?*const Watch {
-    const s = watch.active(app) orelse return null;
-    const i = s.find(path_buf[0..path_len]) orelse return null;
-    return &s.watches[i];
-}
-
-// "amount.value in Balance Check".
-pub fn title(f: *Frame, app: *App, w: *const Watch) []const u8 {
-    const short = watch_text.short_path(w.path.slice());
-    if (app.active_tab >= app.tabs.len) return short;
-    const r = app.tabs[app.active_tab].request orelse return short;
-    if (r.name.len == 0) return short;
-    return std.fmt.allocPrint(f.arena, "{s} in {s}", .{ short, r.name }) catch short;
-}
-
-pub fn view(f: *Frame, app: *App) ?*Node {
-    if (comptime is_touch) return null;
-    if (!shown) return null;
-    const w = watched(app) orelse {
-        shown = false;
-        return null;
-    };
-    const day = today(app);
-    const t = f.theme;
-    const all_rows = rows(f.arena, t, w, day, null, .wide);
-    const name = title(f, app, w);
-    return modal.centered(f, .{
-        .width = @min(900, f.size.width - 48),
-        .height = @min(580, f.size.height - 80),
-        .on_dismiss = zigui.on(App, close),
-        .ctx = app,
-        .title = name,
-    }, &.{
-        zigui.col(.{ .pad = .{ .px = 16 }, .gap = .{ .px = 4 } }, &.{
-            zigui.text(name, .{ .size = 16, .weight = .semi_bold, .truncate = true }),
-            zigui.text(SUBTITLE, .{ .size = 12, .muted = true }),
-        }),
-        zigui.col(.{ .height = 1, .bg = t.border }, &.{}),
-        table_head(f.arena, t, .wide),
-        zigui.scroll(&scroll, .{ .grow = 1 }, zigui.col(.{}, all_rows)),
-        zigui.col(.{ .height = 1, .bg = t.border }, &.{}),
-        zigui.row(.{
-            .height = 52,
-            .cross = .center,
-            .pad = .{ .px = 16 },
-            .justify = .flex_end,
-        }, &.{
-            zigui.button("Close", .{
-                .variant = .outline,
-                .size = .sm,
-                .on_click = zigui.on(App, close),
-            }),
-        }),
-    });
-}
 
 const Col = struct { width: f32, right: bool }; // width 0: takes the rest
 const COLS = [_]Col{
@@ -125,6 +37,14 @@ const COLS_NARROW = [_]Col{
 };
 
 pub const Fit = enum { wide, narrow };
+
+// The narrowest table that holds all five columns: the fixed ones, the gaps, the padding, and a
+// value column with room for "139,967,342,401.00".
+pub const WIDE_MIN: f32 = blk: {
+    var fixed: f32 = 0;
+    for (COLS) |c| fixed += c.width;
+    break :blk fixed + 4 * COL_GAP + 2 * 16 + 150;
+};
 
 const COL_GAP: f32 = 24;
 pub const TABLE_PAD: f32 = 12; // each side, the figures above it share it
