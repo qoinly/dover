@@ -5,8 +5,8 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .zigui = .{
-            .url = "git+https://github.com/qoinly/zigui.git?ref=v0.6.28#b42ef9817ddd7934ef8f1ba23a1e08fcaf42d13a",
-            .hash = "zigui-0.6.28-LUuH0rWkRQCpIsjJkMHEA0_onHFPDVWgVEQo8BfadDpy",
+            .url = "git+https://github.com/qoinly/zigui.git?ref=v0.6.29#b18eddbf334f0782f8f5dee769c675329f82ea76",
+            .hash = "zigui-0.6.29-LUuH0v7RRgAQm4DBflFj7z90gPAYxZHZC3lvq_4eshSR",
         },
         .talas = .{
             .url = "git+https://github.com/qoinly/talas.git?ref=main#fb32f3f4d33954e685d5ac7792f2d3ccd2f89d6e",
