@@ -478,12 +478,12 @@ fn open_ctx(ctx: ?*anyopaque) void {
 }
 
 // Hover-reveal actions button: the slot is always reserved (so the name doesn't
-// reflow) but the glyph shows only while the row is hovered. Clicking it opens the
+// reflow) but the glyph shows while the row is hovered or its menu is open. Clicking it opens the
 // row's context menu, anchored to this ellipsis (only the hovered row writes the
 // shared anchor + hitbox, so the click always targets the right row).
 fn ellipsis(f: *Frame, app: *App, kind: SidebarKind, id: []const u8) *Node {
     const t = f.theme;
-    const show = std.mem.eql(u8, f.hovered_id, id);
+    const show = std.mem.eql(u8, f.hovered_id, id) or menu_row(app, kind, id);
     const c = slot(app, id, .select, kind);
     const live = show and c != null;
     // Freeze the shared anchor while a menu is open: otherwise, as the pointer
@@ -500,6 +500,14 @@ fn ellipsis(f: *Frame, app: *App, kind: SidebarKind, id: []const u8) *Node {
     }, &.{
         if (show) zigui.icon(.ellipsis, .{ .size = 14, .color = t.muted_foreground }) else sp(0),
     });
+}
+
+// The menu is a modal, so the row under it is no longer hovered; its glyph stays with the menu.
+fn menu_row(app: *const App, kind: SidebarKind, id: []const u8) bool {
+    return switch (app.menu) {
+        .sidebar => |m| m.kind == kind and std.mem.eql(u8, m.id, id),
+        else => false,
+    };
 }
 
 // A row's clickable shell: indent guides + selected/hover background + cells (no

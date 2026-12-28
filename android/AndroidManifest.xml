@@ -6,6 +6,10 @@
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
 
+    <!-- Dover draws with Vulkan and has no other renderer, so Play offers it only to devices
+         with Vulkan 1.0.3 or later. -->
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400003" android:required="true" />
+
     <!-- Dover is an API client: it needs the network. ACCESS_NETWORK_STATE backs the
          online/offline check. -->
     <uses-permission android:name="android.permission.INTERNET" />

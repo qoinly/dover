@@ -462,6 +462,8 @@ fn with_app_id(b: *std.Build, rel_path: []const u8, comptime marker: []const u8,
     const path = b.root.joinString(b.allocator, rel_path) catch @panic("OOM");
     const text = std.Io.Dir.cwd().readFileAlloc(b.graph.io, path, b.allocator, .limited(64 * 1024)) catch
         std.debug.panic("{s} unreadable", .{rel_path});
+    // A read here is outside the step graph; this tells the cached graph to reconfigure on an edit.
+    b.dependOnFileContents(b.path(rel_path));
     const from = std.fmt.comptimePrint(marker, .{RELEASE_ID});
     if (std.mem.count(u8, text, from) != 1) std.debug.panic("{s} must hold {s} once", .{ rel_path, from });
     const to = std.mem.replaceOwned(u8, b.allocator, from, RELEASE_ID, app_id) catch @panic("OOM");
@@ -575,6 +577,7 @@ fn addon_ios(b: *std.Build, addon_path: ?[]const u8) IosParts {
         parts.swift = addon_swift(b, swift_dir, root);
     } else |_| {}
     if (dir.readFileAlloc(io, "frameworks", b.allocator, .limited(4096))) |text| {
+        b.dependOnFileContents(.{ .cwd_relative = b.fmt("{s}/frameworks", .{root}) });
         var names: std.ArrayList([]const u8) = .empty;
         var lines = std.mem.tokenizeAny(u8, text, " \t\r\n");
         while (lines.next()) |name| {

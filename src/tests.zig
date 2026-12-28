@@ -18,6 +18,7 @@ test {
     _ = @import("modules/response/browser.zig");
     _ = @import("net/http/cookies.zig");
     _ = @import("net/http/client_cert.zig");
+    _ = @import("net/http/ca_check.zig");
     _ = @import("net/http2/frame.zig");
     _ = @import("net/http2/hpack.zig");
     _ = @import("net/http2/conn.zig");
