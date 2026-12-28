@@ -681,16 +681,12 @@ fn option_tile(f: *Frame, app: *App, name: []const u8, subtitle: []const u8, id:
     });
 }
 
-// The remembered-variant chip shown between the method select and the URL field.
-// Null unless the active request's collection has a remembered non-defaults pick.
-pub fn badge(f: *Frame, app: *App) ?*Node {
+fn locked_label(f: *Frame, app: *App) ?[]const u8 {
     if (!app.vars_ok) return null;
     const rid = active_request_id(app) orelse return null;
     const place = app.store.place_of(f.arena, rid) catch return null;
     const coll = collection_id(place);
     if (coll.len == 0 or !app.variant_locks.any(coll)) return null;
-
-    // Join the remembered variant names across the locked scopes (folders then coll).
     var names: std.ArrayListUnmanaged([]const u8) = .empty;
     for (place) |ref| {
         if (app.variant_locks.get(coll, ref.scope_id)) |vid| if (vid.len > 0) {
@@ -698,8 +694,13 @@ pub fn badge(f: *Frame, app: *App) ?*Node {
         };
     }
     if (names.items.len == 0) return null;
-    const label = std.mem.join(f.arena, " \u{00B7} ", names.items) catch names.items[0];
+    return std.mem.join(f.arena, " \u{00B7} ", names.items) catch names.items[0];
+}
 
+// The remembered-variant chip shown between the method select and the URL field.
+// Null unless the active request's collection has a remembered non-defaults pick.
+pub fn badge(f: *Frame, app: *App) ?*Node {
+    const label = locked_label(f, app) orelse return null;
     const t = f.theme;
     const accent = color_maps.variant(t);
     return zigui.row(.{
@@ -721,6 +722,49 @@ pub fn badge(f: *Frame, app: *App) ?*Node {
         zigui.button("", .{ .variant = .ghost, .size = .icon_sm, .icon = .close, .a11y_label = "Unlock variant", .on_click = zigui.on(App, unlock) }),
     });
 }
+
+// Under the phone's URL capsule, not inside it: there it and the URL would both be cramped.
+pub fn mobile_badge(f: *Frame, app: *App) ?*Node {
+    const label = locked_label(f, app) orelse return null;
+    // A screen reader would read the drawn separator out as "middle dot".
+    const spoken = std.mem.replaceOwned(u8, f.arena, label, " \u{00B7} ", ", ") catch label;
+    const t = f.theme;
+    const accent = color_maps.variant(t);
+    return zigui.row(.{
+        .height = MOBILE_CHIP_H,
+        .shrink = 0,
+        .cross = .center,
+        .gap = .{ .px = 10 },
+        .radius = MOBILE_CHIP_H / 2,
+        .bg = zigui.mix(t.background, accent, 0.12),
+        .hover_bg = zigui.mix(t.background, accent, 0.18),
+        .on_click = zigui.on(App, open_for_edit),
+        .click_ctx = app,
+        // A role keeps it a button: a roleless clickable box holding the x is only a tap catcher.
+        .semantics = &.{ .role = .button, .label = "Variant", .value = spoken, .hint = "Changes the remembered variant" },
+    }, &.{
+        zigui.row(.{ .width = 8, .shrink = 0 }, &.{}),
+        zigui.icon(.layers, .{ .size = 16, .color = accent }),
+        zigui.text("Variant", .{ .size = 14, .color = t.muted_foreground }),
+        zigui.col(.{ .grow = 1, .min_width = 0 }, &.{
+            zigui.text(label, .{ .size = 14, .weight = .medium, .font_family = fonts.mono, .color = accent, .truncate = true }),
+        }),
+        zigui.row(.{
+            .width = MOBILE_CHIP_H,
+            .height = MOBILE_CHIP_H,
+            .shrink = 0,
+            .cross = .center,
+            .justify = .center,
+            .radius = MOBILE_CHIP_H / 2,
+            .hover_bg = zigui.mix(t.background, accent, 0.26),
+            .on_click = zigui.on(App, unlock),
+            .click_ctx = app,
+            .semantics = &.{ .role = .button, .label = "Forget remembered variant" },
+        }, &.{zigui.icon(.close, .{ .size = 18, .color = t.foreground })}),
+    });
+}
+
+const MOBILE_CHIP_H: f32 = 48;
 
 fn variant_name(app: *App, id: []const u8) []const u8 {
     for (app.var_store.variants.items) |vt| if (std.mem.eql(u8, vt.id, id)) return vt.name;

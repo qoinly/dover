@@ -98,8 +98,11 @@ pub fn mobile_header(f: *Frame, app: *App, tab: model.Tab) *Node {
         .bg = fill,
         .radius = BOX_H / 2,
     }, box_kids.toOwnedSlice(f.arena) catch &.{});
-    if (grpc) return zigui.col(.{ .pad = .{ .px = 16 }, .gap = .{ .px = 10 } }, &.{ box, mobile_grpc_call(f, app) });
-    return zigui.col(.{ .pad = .{ .px = 16 } }, &.{box});
+    var rows: std.ArrayList(*Node) = .empty;
+    rows.append(f.arena, box) catch {};
+    if (grpc) rows.append(f.arena, mobile_grpc_call(f, app)) catch {};
+    if (variant_picker.mobile_badge(f, app)) |b| rows.append(f.arena, b) catch {};
+    return zigui.col(.{ .pad = .{ .px = 16 }, .gap = .{ .px = 10 } }, rows.toOwnedSlice(f.arena) catch &.{box});
 }
 
 // The gRPC service and method, under the URL box on a phone: the desktop bar's split field
