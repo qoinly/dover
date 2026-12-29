@@ -447,6 +447,60 @@ fn seed_from(self: *Editors, req: *const model.Request) void {
     self.basic_pass_len = req.auth.basic_password.len;
 }
 
+// The parts of an HTTP request a pasted curl command sets, and what an undo of it puts back.
+pub const Parts = struct {
+    method: model.Method,
+    url: []const u8,
+    params: []const model.KeyValueEntry = &.{},
+    headers: []const model.KeyValueEntry = &.{},
+    body: model.Body = .{},
+    auth: model.Auth = .{},
+};
+
+// Whether `p` fits the editors whole: a part cut to fit would read back as the stored request's
+// (the overflow rule), which a pasted request does not have.
+pub fn parts_fit(p: Parts) bool {
+    const FIELD = @typeInfo(@FieldType(zigui.TextField, "buf")).array.len;
+    if (p.url.len > FIELD) return false;
+    if (p.body.raw_text.len > REQ_BODY_MAX) return false;
+    const fields = [_][]const u8{ p.auth.bearer_token, p.auth.basic_username, p.auth.basic_password };
+    for (fields) |s| if (s.len > FIELD) return false;
+    for ([_][]const model.KeyValueEntry{ p.params, p.headers, p.body.form_entries }) |rows| {
+        for (rows) |e| if (e.key.len > FIELD or e.value.len > FIELD) return false;
+    }
+    return true;
+}
+
+// Replace what `p` covers and keep the rest (scripts, checks, protocol). The caller checked
+// parts_fit(p), and `p` must not point into these editors: every part is copied in.
+pub fn set_parts(self: *Editors, p: Parts) void {
+    std.debug.assert(parts_fit(p));
+    std.debug.assert(self.protocol == .http);
+    const rest = if (self.rest_arena) |*ar| ar.allocator() else blk: {
+        self.rest_arena = .init(self.gpa);
+        break :blk self.rest_arena.?.allocator();
+    };
+    self.method = p.method;
+    self.url.set(p.url);
+    self.url_overflow = false;
+    self.url_len = p.url.len;
+    self.path_vars.seed(&.{}, p.url);
+    const q = url_query.normalize(rest, p.url, p.params) catch url_query.Normal{ .url = p.url, .params = p.params };
+    seed_kv(&self.params_set, q.params, rest);
+    self.seed_query(q);
+    seed_kv(&self.header_set, p.headers, rest);
+    self.body_kind = p.body.kind;
+    self.body_overflow = !self.load(&self.body, &self.body_buf, p.body.raw_text, REQ_BODY_MAX, ROOM);
+    seed_kv(&self.form_set, p.body.form_entries, rest);
+    self.auth_kind = p.auth.kind;
+    self.bearer_overflow = seed_field(&self.bearer, p.auth.bearer_token);
+    self.basic_user_overflow = seed_field(&self.basic_user, p.auth.basic_username);
+    self.basic_pass_overflow = seed_field(&self.basic_pass, p.auth.basic_password);
+    self.bearer_len = p.auth.bearer_token.len;
+    self.basic_user_len = p.auth.basic_username.len;
+    self.basic_pass_len = p.auth.basic_password.len;
+}
+
 // Seed the editors from the tab's on-disk working copy if one exists (unsaved edits),
 // else from `fallback` (the stored request, or the blank template for a fresh draft).
 pub fn branch(self: *const Editors) []const u8 {

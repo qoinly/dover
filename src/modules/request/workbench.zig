@@ -8,6 +8,7 @@ const request_panel = @import("request_panel.zig");
 const response_panel = @import("../response/response_panel.zig");
 const crud = @import("../collections/crud.zig");
 const draft_store = @import("../../store/draft_store.zig");
+const paste_curl = @import("paste_curl.zig");
 
 // Collapse the request pane down to just its header (breadcrumb 31 + URL bar 52 + sub-tabs 40); the
 // section area below the sub-tabs is `.clip`ped, so it hides cleanly instead of bleeding into the
@@ -63,6 +64,7 @@ pub fn prepare(f: *Frame, app: *App, tab: model.Tab) void {
     if (app.sync.status) |*st| {
         if (!std.mem.eql(u8, app.editors.branch(), st.branch())) app.editors.set_branch(st.branch());
     } else app.editors.branch_len = 0;
+    paste_curl.check(app, tab); // before ensure, which would read a pasted command as a URL
     app.editors.ensure(app.sys, tab); // seed the request + response editors for this tab
     if (app.editors.limit_toast()) |note| app.toast(note, .destructive);
     // Only after ensure() has seeded the editors. The tab strip, drawn earlier, reads last
