@@ -642,6 +642,8 @@ fn error_hint(reason: []const u8) []const u8 {
         return "The host is empty or invalid. Check the URL and any {{variables}} it uses.";
     if (has(reason, "UnsupportedScheme") or has(reason, "UnexpectedCharacter") or has(reason, "InvalidFormat") or has(reason, "InvalidPort"))
         return "The URL isn't valid. Check its scheme, port and any {{variables}} it uses.";
+    if (has(reason, "LineBreakInHead"))
+        return "A header or the URL holds a line break, often a {{variable}} ending in a newline.";
     if (has(reason, "Refused"))
         return "Nothing is listening at that host and port.";
     if (has(reason, "Timeout") or has(reason, "Timed"))
@@ -765,6 +767,7 @@ test "a lookup that fails offline is not blamed on the URL" {
     try t.expectEqualStrings("Couldn't find the host. Check the domain and that you're online.", error_hint("UnknownHostName"));
     try t.expectEqualStrings("Couldn't find the host. Check the domain and that you're online.", error_hint("NameServerFailure"));
     try t.expectEqualStrings("Couldn't reach the network. Check that you're online.", error_hint("NetworkDown"));
+    try t.expectEqualStrings("A header or the URL holds a line break, often a {{variable}} ending in a newline.", error_hint("LineBreakInHead"));
     try t.expectEqualStrings("Couldn't reach the network. Check that you're online.", error_hint("NetworkUnreachable"));
     try t.expectEqualStrings("Couldn't reach the host. Check that you're online and the address is right.", error_hint("HostUnreachable"));
     try t.expectEqualStrings("Couldn't find the host. Check the domain and that you're online.", error_hint("NoAddressReturned"));
