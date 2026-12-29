@@ -9,19 +9,18 @@ const url_bar = @import("url_bar.zig");
 // A curl command pasted into the URL bar becomes the request, with an Undo on the toast.
 //
 // The bar is a native one-line field on every platform, so there is no paste event to hook:
-// the field's text is read back each frame, and a paste shows as the bar turning into a curl
-// command in one frame by more than a keystroke adds. The field folds line breaks and holds
-// 4 KB, so the command is read from the clipboard when that is where it came from.
+// the field's text is read back each frame. A paste shows as more text changing in one frame
+// than a keystroke changes, and it counts only when the clipboard holds that same command, which
+// is also where the command is read from: the field folds line breaks and holds 4 KB.
 
 const FIELD = @typeInfo(@FieldType(zigui.TextField, "buf")).array.len;
-const TYPED_MAX: usize = 4; // more than an IME commits for "curl " in one frame is a paste
+const TYPED_MAX: usize = 4; // more than an IME commits for one key in one frame
 
-// The bar as it read last frame, for the tab it belonged to.
 var prev_buf: [FIELD]u8 = undefined;
 var prev_len: usize = 0;
 var prev_tab: u64 = 0;
 
-// Runs before Editors.ensure, so the bar is still the one the paste landed in.
+// Before Editors.ensure, so the bar is still the one the paste landed in.
 pub fn check(app: *App, tab: model.Tab) void {
     const ed = app.editors;
     const tab_key = std.hash.Wyhash.hash(0, tab.id);
@@ -43,28 +42,56 @@ fn remember(tab_key: u64, url: []const u8) void {
     prev_tab = tab_key;
 }
 
-// The bar became a curl command this frame, by more than typing adds.
 pub fn pasted(before: []const u8, now: []const u8) bool {
-    if (!curl.is_curl(now) or curl.is_curl(before)) return false;
-    return now.len > before.len + TYPED_MAX;
+    return curl.is_curl(now) and changed(before, now) > TYPED_MAX;
+}
+
+// How many bytes of `now` are new: what is left between the part it shares with `before` at the
+// start and the part it shares at the end. A paste over a selection changes only its span.
+pub fn changed(before: []const u8, now: []const u8) usize {
+    var head: usize = 0;
+    while (head < before.len and head < now.len and before[head] == now[head]) head += 1;
+    var tail: usize = 0;
+    while (tail < before.len - head and tail < now.len - head and
+        before[before.len - 1 - tail] == now[now.len - 1 - tail]) tail += 1;
+    std.debug.assert(head + tail <= now.len);
+    return now.len - head - tail;
+}
+
+// The clipboard holds the command in the bar: the same bytes but for white space, which the field
+// folds. Only a bar the field cut at its size may hold less than the clipboard.
+pub fn matches(clip: []const u8, now: []const u8) bool {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (true) {
+        while (i < clip.len and std.ascii.isWhitespace(clip[i])) i += 1;
+        while (j < now.len and std.ascii.isWhitespace(now[j])) j += 1;
+        if (j == now.len) return i == clip.len or now.len + 4 > FIELD;
+        if (i == clip.len or clip[i] != now[j]) return false;
+        i += 1;
+        j += 1;
+    }
 }
 
 fn fill(app: *App, base: *const model.Request, before: []const u8, now: []const u8) void {
-    const gpa = app.sys.gpa;
-    var arena = std.heap.ArenaAllocator.init(gpa);
+    var arena = std.heap.ArenaAllocator.init(app.sys.gpa);
     defer arena.deinit();
     const a = arena.allocator();
 
-    const text = from_clipboard(a, now) orelse now;
-    const got = curl.parse(a, text) catch |err| {
+    const buf = a.alloc(u8, curl.MAX_INPUT + 4) catch return;
+    const clip = zigui.napi.clipboard.read(buf);
+    if (!curl.is_curl(clip) or !matches(clip[0..@min(clip.len, curl.MAX_INPUT)], now)) return;
+    if (clip.len > curl.MAX_INPUT) return app.toast("That cURL command is too long to read.", .destructive);
+    const got = curl.parse(a, clip) catch |err| {
         // The text stays in the bar as pasted, as any other paste would.
-        app.toast(switch (err) {
+        return app.toast(switch (err) {
             error.UnclosedQuote => "Couldn't read that cURL command: a quote is never closed.",
             error.NoUrl => "Couldn't read that cURL command: it has no URL.",
+            error.BadUrl => "Couldn't read that cURL command: its URL is not an http or https address Dover can send to.",
+            error.Conflict => "Couldn't read that cURL command: it mixes options curl itself refuses together.",
             error.TooLong, error.TooManyArgs => "That cURL command is too long to read.",
             else => "Couldn't read that cURL command.",
         }, .destructive);
-        return;
     };
     const parts: Editors.Parts = .{
         .method = got.method,
@@ -73,48 +100,40 @@ fn fill(app: *App, base: *const model.Request, before: []const u8, now: []const 
         .body = got.body,
         .auth = got.auth,
     };
-    if (!Editors.parts_fit(parts)) {
-        app.toast("That cURL command has a part too long for the request.", .destructive);
-        return;
+    if (!Editors.parts_fit(parts, Editors.MAX_KV)) {
+        return app.toast("That cURL command has more rows or longer values than a request holds.", .destructive);
     }
-    const kept = keep_for_undo(app, base, before);
+    retire(&app.toasts);
+    const kept = undo_slot.keep(app.sys.gpa, app.editors, base, before);
     app.editors.set_parts(parts);
     // The field keeps the text it was seeded with while focused; letting it go shows the URL.
     app.editors.blur();
-    const msg = message(a, got.left_out);
-    if (kept) app.toast_action(msg, .default, "Undo", undo, &undo_slot) else app.toast(msg, .default);
+    const msg = message(a, got);
+    if (kept) {
+        undo_slot.app = app;
+        app.toast_action(msg, .default, "Undo", undo, &undo_slot);
+    } else app.toast(msg, .default);
 }
 
-// The clipboard's command when it is the one in the bar: whole, with its line breaks.
-fn from_clipboard(a: std.mem.Allocator, now: []const u8) ?[]const u8 {
-    const buf = a.alloc(u8, curl.MAX_INPUT) catch return null;
-    const clip = zigui.napi.clipboard.read(buf);
-    if (clip.len == buf.len) return null; // cut at the cap: the bar's own text is whole, if short
-    if (!curl.is_curl(clip) or !same_start(clip, now)) return null;
-    return clip;
-}
-
-// The first bytes that are not white space agree: the field folds and trims white space only.
-pub fn same_start(x: []const u8, y: []const u8) bool {
-    const N = 48;
-    var i: usize = 0;
-    var j: usize = 0;
-    var n: usize = 0;
-    while (n < N) : (n += 1) {
-        while (i < x.len and std.ascii.isWhitespace(x[i])) i += 1;
-        while (j < y.len and std.ascii.isWhitespace(y[j])) j += 1;
-        if (i == x.len or j == y.len) return i == x.len and j == y.len or n > 8;
-        if (x[i] != y[j]) return false;
-        i += 1;
-        j += 1;
+pub fn message(a: std.mem.Allocator, got: curl.Parsed) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    out.appendSlice(a, "Request filled from cURL.") catch return "Request filled from cURL.";
+    if (got.files_off > 0) {
+        out.print(a, " {d} file part{s} {s} off: turn {s} on to send.", .{
+            got.files_off,
+            if (got.files_off == 1) "" else "s",
+            if (got.files_off == 1) "is" else "are",
+            if (got.files_off == 1) "it" else "them",
+        }) catch {};
     }
-    return true;
-}
-
-fn message(a: std.mem.Allocator, left_out: []const []const u8) []const u8 {
-    if (left_out.len == 0) return "Request filled from cURL.";
-    const list = std.mem.join(a, ", ", left_out) catch return "Request filled from cURL. Some options were left out.";
-    return std.fmt.allocPrint(a, "Request filled from cURL. Left out: {s}", .{list}) catch "Request filled from cURL.";
+    if (got.left_out.len > 0) {
+        out.appendSlice(a, " Left out: ") catch {};
+        for (got.left_out, 0..) |l, i| {
+            if (i > 0) out.appendSlice(a, ", ") catch {};
+            out.appendSlice(a, l) catch {};
+        }
+    }
+    return out.items;
 }
 
 const UndoSlot = struct {
@@ -123,44 +142,63 @@ const UndoSlot = struct {
     parts: ?Editors.Parts = null,
     tab: [128]u8 = undefined,
     tab_len: usize = 0,
+
+    // The URL is the bar as it read before the paste; false when nothing could be kept.
+    fn keep(slot: *UndoSlot, gpa: std.mem.Allocator, ed: *Editors, base: *const model.Request, before: []const u8) bool {
+        slot.drop();
+        const tab = ed.loaded_tab();
+        if (tab.len > slot.tab.len) return false;
+        var ar = std.heap.ArenaAllocator.init(gpa);
+        const cur = ed.apply_to(base);
+        const parts = copy_parts(ar.allocator(), .{
+            .method = cur.method,
+            .url = before,
+            .params = cur.params,
+            .path_variables = cur.path_variables,
+            .headers = cur.headers,
+            .body = cur.body,
+            .auth = cur.auth,
+        }) catch {
+            ar.deinit();
+            return false;
+        };
+        // Rows past the tables' room go back to where a load puts them.
+        if (!Editors.parts_fit(parts, std.math.maxInt(usize))) {
+            ar.deinit();
+            return false;
+        }
+        slot.arena = ar;
+        slot.parts = parts;
+        slot.tab_len = tab.len;
+        @memcpy(slot.tab[0..tab.len], tab);
+        return true;
+    }
+
+    // Once only, and only on the request it was kept from.
+    fn restore(slot: *UndoSlot, ed: *Editors) bool {
+        const parts = slot.parts orelse return false;
+        if (!std.mem.eql(u8, ed.loaded_tab(), slot.tab[0..slot.tab_len]) or ed.protocol != .http) return false;
+        ed.set_parts(parts);
+        ed.blur();
+        slot.drop();
+        return true;
+    }
+
+    fn drop(slot: *UndoSlot) void {
+        if (slot.arena) |*ar| ar.deinit();
+        slot.arena = null;
+        slot.parts = null;
+        slot.tab_len = 0;
+    }
 };
 var undo_slot: UndoSlot = .{};
-
-// What the paste replaces, copied out of the editors; false when it could not be kept.
-fn keep_for_undo(app: *App, base: *const model.Request, before: []const u8) bool {
-    retire(&app.toasts);
-    if (undo_slot.arena) |*ar| ar.deinit();
-    undo_slot = .{};
-    const tab = app.editors.loaded_tab();
-    if (tab.len > undo_slot.tab.len) return false;
-    var ar = std.heap.ArenaAllocator.init(app.sys.gpa);
-    const a = ar.allocator();
-    const cur = app.editors.apply_to(base);
-    const parts = copy_parts(a, .{
-        .method = cur.method,
-        .url = before,
-        .params = cur.params,
-        .headers = cur.headers,
-        .body = cur.body,
-        .auth = cur.auth,
-    }) catch {
-        ar.deinit();
-        return false;
-    };
-    if (!Editors.parts_fit(parts)) {
-        ar.deinit();
-        return false;
-    }
-    undo_slot = .{ .app = app, .arena = ar, .parts = parts, .tab_len = tab.len };
-    @memcpy(undo_slot.tab[0..tab.len], tab);
-    return true;
-}
 
 fn copy_parts(a: std.mem.Allocator, p: Editors.Parts) !Editors.Parts {
     return .{
         .method = p.method,
         .url = try a.dupe(u8, p.url),
         .params = try copy_rows(a, p.params),
+        .path_variables = try copy_rows(a, p.path_variables),
         .headers = try copy_rows(a, p.headers),
         .body = .{
             .kind = p.body.kind,
@@ -188,7 +226,7 @@ fn copy_rows(a: std.mem.Allocator, rows: []const model.KeyValueEntry) ![]const m
     return out;
 }
 
-// An earlier toast's Undo would put back what this paste is about to replace: it goes.
+// An earlier toast's Undo would put back what this paste is about to replace.
 fn retire(toasts: []zigui.ToastSlot) void {
     for (toasts) |*t| if (t.active and t.action_ctx == @as(?*anyopaque, &undo_slot)) {
         t.action = "";
@@ -200,32 +238,110 @@ fn retire(toasts: []zigui.ToastSlot) void {
 fn undo(ctx: ?*anyopaque) void {
     const slot: *UndoSlot = @ptrCast(@alignCast(ctx.?));
     const app = slot.app orelse return;
-    const parts = slot.parts orelse return;
-    slot.parts = null;
-    const ed = app.editors;
-    if (!std.mem.eql(u8, ed.loaded_tab(), slot.tab[0..slot.tab_len]) or ed.protocol != .http) {
-        return app.toast("Couldn't undo: another request is open.", .destructive);
-    }
-    ed.set_parts(parts);
-    ed.blur();
+    if (!slot.restore(app.editors)) app.toast("Couldn't undo: another request is open.", .destructive);
 }
 
 const testing = std.testing;
 
-test "paste_curl: a paste is the bar turning into a curl command at once" {
+test "paste_curl: a paste is more of the bar changing at once than a key changes" {
     try testing.expect(pasted("", "curl https://example.com"));
     try testing.expect(pasted("https://old", "curl -X POST https://example.com"));
-    // Typed a key at a time, or already a command: not a paste.
+    // Typed a key at a time: not a paste.
     try testing.expect(!pasted("curl", "curl "));
     try testing.expect(!pasted("curl ", "curl h"));
-    try testing.expect(!pasted("curl https://a", "curl https://a -H 'x: y'"));
     try testing.expect(!pasted("", "https://example.com/curl"));
+    // A shorter command over a long selected URL, and a command over a command.
+    try testing.expect(pasted("https://a.test/a/very/long/path/that/was/selected/whole?x=1&y=2", "curl https://b.test"));
+    try testing.expect(pasted("curl https://a.test -H 'x: 1'", "curl https://b.test -H 'y: 2'"));
+    try testing.expectEqual(@as(usize, 2), changed("curl https://a.test", "curl https://bb.test"));
 }
 
-test "paste_curl: the clipboard is the bar's command when they start alike" {
-    try testing.expect(same_start("curl 'https://a.test/x' \\\n  -H 'accept: */*'", "curl 'https://a.test/x' \\   -H 'accept: */*'"));
-    try testing.expect(!same_start("curl https://other.test/path/one", "curl https://a.test/x/long/path"));
-    try testing.expect(same_start("curl https://a.test", "curl https://a.test"));
+test "paste_curl: the clipboard must hold the bar's command, white space aside" {
+    try testing.expect(matches("curl 'https://a.test/x' \\\n  -H 'accept: */*'", "curl 'https://a.test/x' \\   -H 'accept: */*'"));
+    try testing.expect(!matches("curl -H 'Authorization: Bearer AAA' https://a.test", "curl -H 'Authorization: Bearer BBB' https://a.test"));
+    // The bar holding only the start of the clipboard is not this paste, unless the field cut it.
+    try testing.expect(!matches("curl https://a.test -H 'x: 1'", "curl https://a.test"));
+    try testing.expect(!matches("curl https://a.test", "curl https://a.test -H 'x: 1'"));
+    var buf: [FIELD + 16]u8 = undefined;
+    @memcpy(buf[0..20], "curl https://a.test/");
+    @memset(buf[20..FIELD], 'x');
+    @memcpy(buf[FIELD..][0..13], " -H 'more: 1'");
+    try testing.expect(matches(buf[0 .. FIELD + 13], buf[0..FIELD]));
+}
+
+test "paste_curl: the toast says which file parts are off and what was left out" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try curl.parse(a, "curl https://a.test -F k=@/tmp/a -T up.bin");
+    try testing.expectEqualStrings("Request filled from cURL. 1 file part is off: turn it on to send. Left out: -T up.bin", message(a, got));
+}
+
+test "paste_curl: set_parts fills a request and Undo puts the old one back, path variables too" {
+    var ed: Editors = .{ .gpa = testing.allocator };
+    defer ed.deinit();
+    const vars = [_]model.KeyValueEntry{.{ .id = "v", .key = "id", .value = "42" }};
+    const old_headers = [_]model.KeyValueEntry{.{ .id = "h", .key = "X-Old", .value = "1" }};
+    const req: model.Request = .{
+        .id = "r",
+        .name = "R",
+        .method = .GET,
+        .url = "https://a.test/users/:id",
+        .path_variables = &vars,
+        .headers = &old_headers,
+        .auth = .{ .kind = .inherit },
+    };
+    const tab: model.Tab = .{ .id = "r", .kind = .request, .title = "R", .request = &req };
+    ed.ensure(null, tab);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const got = try curl.parse(arena.allocator(), "curl https://b.test/p?q=1 -H 'X-New: 2' -d '{\"a\":1}'");
+    const parts: Editors.Parts = .{ .method = got.method, .url = got.url, .headers = got.headers, .body = got.body, .auth = got.auth };
+    try testing.expect(Editors.parts_fit(parts, Editors.MAX_KV));
+
+    var slot: UndoSlot = .{};
+    defer slot.drop();
+    try testing.expect(slot.keep(testing.allocator, &ed, &req, ed.url.slice()));
+    ed.set_parts(parts);
+    const now = ed.apply_to(&req);
+    try testing.expectEqual(model.Method.POST, now.method);
+    try testing.expectEqualStrings("https://b.test/p?q=1", ed.url.slice());
+    try testing.expectEqual(@as(usize, 1), now.params.len);
+    try testing.expectEqualStrings("X-New", now.headers[0].key);
+    try testing.expectEqual(model.Body.Kind.json, now.body.kind);
+    try testing.expectEqual(model.Auth.Kind.none, now.auth.kind);
+
+    try testing.expect(slot.restore(&ed));
+    const back = ed.apply_to(&req);
+    try testing.expectEqual(model.Method.GET, back.method);
+    try testing.expectEqualStrings("https://a.test/users/:id", back.url);
+    try testing.expectEqualStrings("42", back.path_variables[0].value);
+    try testing.expectEqualStrings("X-Old", back.headers[0].key);
+    try testing.expectEqual(model.Auth.Kind.inherit, back.auth.kind);
+    try testing.expect(!ed.dirty_vs(&req));
+    // Once only.
+    try testing.expect(!slot.restore(&ed));
+}
+
+test "paste_curl: rows past a table's room or values past a field are refused whole" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cmd: std.ArrayList(u8) = .empty;
+    try cmd.appendSlice(a, "curl https://a.test");
+    for (0..Editors.MAX_KV + 1) |i| try cmd.print(a, " -H 'X-{d}: 1'", .{i});
+    const many = try curl.parse(a, cmd.items);
+    try testing.expect(!Editors.parts_fit(.{ .method = many.method, .url = many.url, .headers = many.headers }, Editors.MAX_KV));
+    var q: std.ArrayList(u8) = .empty;
+    try q.appendSlice(a, "https://a.test/?");
+    for (0..Editors.MAX_KV + 1) |i| try q.print(a, "k{d}=1&", .{i});
+    try testing.expect(!Editors.parts_fit(.{ .method = .GET, .url = q.items }, Editors.MAX_KV));
+    const long_value = try a.alloc(u8, FIELD + 1);
+    @memset(long_value, 'v');
+    const rows = [_]model.KeyValueEntry{.{ .id = "", .key = "Cookie", .value = long_value }};
+    try testing.expect(!Editors.parts_fit(.{ .method = .GET, .url = "https://a.test", .headers = &rows }, Editors.MAX_KV));
+    try testing.expect(Editors.parts_fit(.{ .method = .GET, .url = "https://a.test", .headers = many.headers[0..Editors.MAX_KV] }, Editors.MAX_KV));
 }
 
 const builder = @import("../../net/http/builder.zig");

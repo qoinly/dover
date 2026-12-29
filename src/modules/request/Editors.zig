@@ -452,29 +452,43 @@ pub const Parts = struct {
     method: model.Method,
     url: []const u8,
     params: []const model.KeyValueEntry = &.{},
+    path_variables: []const model.KeyValueEntry = &.{},
     headers: []const model.KeyValueEntry = &.{},
     body: model.Body = .{},
     auth: model.Auth = .{},
 };
 
 // Whether `p` fits the editors whole: a part cut to fit would read back as the stored request's
-// (the overflow rule), which a pasted request does not have.
-pub fn parts_fit(p: Parts) bool {
+// (the overflow rule), and a row past `rows_max` would be sent with no row to show it.
+pub fn parts_fit(p: Parts, rows_max: usize) bool {
     const FIELD = @typeInfo(@FieldType(zigui.TextField, "buf")).array.len;
+    if (p.params.len + query_pairs(p.url) > rows_max) return false;
+    if (p.headers.len > rows_max or p.body.form_entries.len > rows_max) return false;
     if (p.url.len > FIELD) return false;
     if (p.body.raw_text.len > REQ_BODY_MAX) return false;
     const fields = [_][]const u8{ p.auth.bearer_token, p.auth.basic_username, p.auth.basic_password };
     for (fields) |s| if (s.len > FIELD) return false;
-    for ([_][]const model.KeyValueEntry{ p.params, p.headers, p.body.form_entries }) |rows| {
+    for ([_][]const model.KeyValueEntry{ p.params, p.path_variables, p.headers, p.body.form_entries }) |rows| {
         for (rows) |e| if (e.key.len > FIELD or e.value.len > FIELD) return false;
     }
     return true;
 }
 
+// The keyed pairs of a URL's query, each of which takes a params row.
+fn query_pairs(url: []const u8) usize {
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, url_query.split(url).query, '&');
+    while (it.next()) |pair| {
+        const key = pair[0 .. std.mem.indexOfScalar(u8, pair, '=') orelse pair.len];
+        if (key.len > 0) n += 1;
+    }
+    return n;
+}
+
 // Replace what `p` covers and keep the rest (scripts, checks, protocol). The caller checked
 // parts_fit(p), and `p` must not point into these editors: every part is copied in.
 pub fn set_parts(self: *Editors, p: Parts) void {
-    std.debug.assert(parts_fit(p));
+    std.debug.assert(parts_fit(p, std.math.maxInt(usize)));
     std.debug.assert(self.protocol == .http);
     const rest = if (self.rest_arena) |*ar| ar.allocator() else blk: {
         self.rest_arena = .init(self.gpa);
@@ -484,7 +498,7 @@ pub fn set_parts(self: *Editors, p: Parts) void {
     self.url.set(p.url);
     self.url_overflow = false;
     self.url_len = p.url.len;
-    self.path_vars.seed(&.{}, p.url);
+    self.path_vars.seed(p.path_variables, p.url);
     const q = url_query.normalize(rest, p.url, p.params) catch url_query.Normal{ .url = p.url, .params = p.params };
     seed_kv(&self.params_set, q.params, rest);
     self.seed_query(q);
