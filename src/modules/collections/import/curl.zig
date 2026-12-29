@@ -547,7 +547,7 @@ fn read_args(a: std.mem.Allocator, args: []const []const u8) Error!Parsed {
                     try apply(&st, opt, arg, "");
                     continue;
                 }
-                const flag = arg[k - 1 .. k + 1];
+                const flag = try std.fmt.allocPrint(a, "-{c}", .{arg[k]});
                 if (k + 1 < arg.len) {
                     try apply(&st, opt, flag, arg[k + 1 ..]);
                 } else if (i < args.len) {
@@ -694,8 +694,9 @@ fn add_form(st: *State, flag: []const u8, v: []const u8, literal: bool) !void {
     if (!literal) if (std.mem.indexOf(u8, value, ";type=") orelse std.mem.indexOf(u8, value, ";filename=")) |p| {
         value = value[0..p];
     };
-    if (file and (value.len == 0 or !clean(value))) return st.leave(flag, v);
-    if (!clean(name) or !std.unicode.utf8ValidateSlice(value)) return st.leave(flag, null);
+    // The part's name and file name go out inside "..." in its Content-Disposition line.
+    if (file and (value.len == 0 or !clean(value) or std.mem.indexOfScalar(u8, value, '"') != null)) return st.leave(flag, v);
+    if (!clean(name) or std.mem.indexOfScalar(u8, name, '"') != null or !std.unicode.utf8ValidateSlice(value)) return st.leave(flag, null);
     // A file part the paste chose would be read and sent on Send with nothing asked: it waits off.
     if (file) st.files_off += 1;
     try st.form.append(st.a, .{ .id = "", .key = name, .value = value, .file = file, .enabled = !file });
@@ -703,7 +704,7 @@ fn add_form(st: *State, flag: []const u8, v: []const u8, literal: bool) !void {
 
 // Dover writes these itself: one pasted beside its own would go out twice or disagree with the
 // body, and an encoding it cannot decode would show the answer as noise.
-const own_headers = [_][]const u8{ "Content-Length", "Transfer-Encoding", "Connection", "Accept-Encoding" };
+const own_headers = [_][]const u8{ "Content-Length", "Transfer-Encoding", "Connection", "Accept-Encoding", "TE", "Upgrade", "Expect", "Keep-Alive" };
 
 fn finish(st: *State) Error!Parsed {
     const a = st.a;
@@ -735,8 +736,9 @@ fn finish(st: *State) Error!Parsed {
     }
 
     var out: Parsed = .{ .url = url, .files_off = st.files_off };
-    out.auth = try checked_auth(st);
     out.headers = try checked_headers(st);
+    // As in curl, an Authorization header given outright is the one sent.
+    out.auth = if (header_index(out.headers, "Authorization") != null) .{ .kind = .none } else try checked_auth(st);
     if (st.form.items.len > 0) {
         out.body = .{ .kind = .multipart, .form_entries = try st.form.toOwnedSlice(a) };
     } else if (has_data and !st.get) {
@@ -749,8 +751,15 @@ fn finish(st: *State) Error!Parsed {
     if (st.method) |m| {
         if (method_of(m)) |known| out.method = known else try st.leave("-X", if (clean(m)) m else null);
     }
+    if (out.method == .HEAD and st.posts) return error.Conflict;
     out.left_out = try st.left_out.toOwnedSlice(a);
     return out;
+}
+
+fn is_scheme(s: []const u8) bool {
+    if (s.len == 0 or !std.ascii.isAlphabetic(s[0])) return false;
+    for (s) |c| if (!std.ascii.isAlphanumeric(c) and c != '+' and c != '-' and c != '.') return false;
+    return true;
 }
 
 // A byte below space other than tab, or DEL, would end or split a line of the request head; and
@@ -763,10 +772,11 @@ fn clean(s: []const u8) bool {
 fn url_ok(url: []const u8) bool {
     if (url.len == 0 or !clean(url)) return false;
     for (url) |c| if (c == ' ' or c == '\t') return false;
-    const sep = std.mem.indexOf(u8, url, "://") orelse return true;
+    const sep = std.mem.indexOfScalar(u8, url, ':') orelse return true;
     const scheme = url[0..sep];
-    // A {{BASE}}://... or a scheme a variable fills is the user's to know.
-    if (std.mem.indexOf(u8, scheme, "{{") != null) return true;
+    // host:port has no scheme; file:/etc/passwd and mailto:x do, without the //.
+    const port = sep + 1 < url.len and std.ascii.isDigit(url[sep + 1]);
+    if (!is_scheme(scheme) or (port and !std.mem.startsWith(u8, url[sep..], "://"))) return true;
     return std.ascii.eqlIgnoreCase(scheme, "http") or std.ascii.eqlIgnoreCase(scheme, "https");
 }
 
@@ -1280,4 +1290,25 @@ test "curl: --url-query, and no value of an option is ever shown" {
     const secret = try parse(a, "curl --proxy-pass hunter2 --tlspassword hunter3 --frobnicate hunter4 https://a.test");
     try testing.expectEqualStrings("https://a.test", secret.url);
     for (secret.left_out) |l| try testing.expect(std.mem.indexOf(u8, l, "hunter") == null);
+}
+
+test "curl: what curl itself does with HEAD, Authorization and odd schemes" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectError(error.Conflict, parse(a, "curl -X HEAD -d x=1 https://a.test"));
+    const both = try parse(a, "curl -u u:p -H 'Authorization: Bearer t' https://a.test");
+    try testing.expectEqual(model.Auth.Kind.none, both.auth.kind);
+    try testing.expectEqualStrings("Bearer t", header(both, "Authorization").?);
+    const hop = try parse(a, "curl https://a.test -H 'TE: trailers' -H 'Upgrade: h2c' -H 'Expect: 100-continue' -H 'Keep-Alive: 5' -H 'X: 1'");
+    try testing.expectEqual(@as(usize, 1), hop.headers.len);
+    try testing.expectError(error.BadUrl, parse(a, "curl file:/etc/passwd"));
+    try testing.expectError(error.BadUrl, parse(a, "curl mailto:a@b.test"));
+    try testing.expectEqualStrings("localhost:8080/x", (try parse(a, "curl localhost:8080/x")).url);
+    try testing.expectEqualStrings("{{BASE}}://x", (try parse(a, "curl {{BASE}}://x")).url);
+    const bundled = try parse(a, "curl -sd @body.json https://a.test");
+    try testing.expectEqualStrings("-d @body.json", bundled.left_out[0]);
+    const quoted = try parse(a, "curl https://a.test -F 'a\"b=1' -F 'k=@/tmp/a\"b' -F ok=1");
+    try testing.expectEqual(@as(usize, 1), quoted.body.form_entries.len);
+    try testing.expectEqual(@as(usize, 2), quoted.left_out.len);
 }
