@@ -773,12 +773,22 @@ fn clean(s: []const u8) bool {
     return std.unicode.utf8ValidateSlice(s);
 }
 
+const known_schemes = [_][]const u8{
+    "file",  "ftp",  "ftps", "data",   "javascript", "vbscript", "mailto", "about", "blob",
+    "ws",    "wss",  "dict", "gopher", "gophers",    "ldap",     "ldaps",  "smb",   "smbs",
+    "scp",   "sftp", "tftp", "telnet", "imap",       "imaps",    "pop3",   "pop3s", "smtp",
+    "smtps", "rtsp", "rtmp", "mqtt",
+};
+
 fn url_ok(url: []const u8) bool {
     if (url.len == 0 or !clean(url)) return false;
     for (url) |c| if (c == ' ' or c == '\t') return false;
     const sep = std.mem.indexOfScalar(u8, url, ':') orelse return true;
     const scheme = url[0..sep];
     if (!is_scheme(scheme)) return true;
+    // curl guesses host:port only for a word that is not a scheme it knows: file:123/etc/passwd
+    // reads a local file there, so these are refused before the guess.
+    for (known_schemes) |k| if (std.ascii.eqlIgnoreCase(scheme, k)) return false;
     if (!std.mem.startsWith(u8, url[sep..], "://")) {
         // curl reads host:port and user:pass@host without a scheme as http; file:/etc/passwd
         // and mailto:x name one without the //.
@@ -1314,6 +1324,15 @@ test "curl: what curl itself does with HEAD, Authorization and odd schemes" {
     try testing.expectEqual(@as(usize, 1), hop.headers.len);
     try testing.expectError(error.BadUrl, parse(a, "curl file:/etc/passwd"));
     try testing.expectError(error.BadUrl, parse(a, "curl mailto:x"));
+    for ([_][]const u8{
+        "curl mailto:a@b.test",
+        "curl javascript:{x}",
+        "curl file:123/etc/passwd",
+        "curl file:x@y/etc/passwd",
+        "curl data:text@html/plain,hi",
+        "curl ws:{{p}}",
+        "curl FTP:21",
+    }) |cmd| try testing.expectError(error.BadUrl, parse(a, cmd));
     try testing.expectEqualStrings("localhost:8080/x", (try parse(a, "curl localhost:8080/x")).url);
     try testing.expectEqualStrings("{{BASE}}://x", (try parse(a, "curl {{BASE}}://x")).url);
     const bundled = try parse(a, "curl -sd @body.json https://a.test");
