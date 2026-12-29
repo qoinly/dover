@@ -28,7 +28,7 @@ pub fn switch_to(app: *App, id: []const u8) Switch {
     const idx = app.registry.find(id) orelse return .refused;
     if (app.registry.active_id.eql(id)) return .switched;
     if (run_blocks(app)) return .refused;
-    if (busy(app)) {
+    if (must_wait(app)) {
         later(app, .switch_to, id);
         return .deferred;
     }
@@ -56,6 +56,14 @@ pub fn busy(app: *App) bool {
     return app.sync_busy() or addon.busy(app);
 }
 
+// Busy, and not with work a switch may leave behind: a cloud sync that has written nothing yet
+// ends on its own, and that workspace syncs again when it is next opened. A removal waits on busy
+// instead, as that sync may still write the workspace's files.
+fn must_wait(app: *App) bool {
+    if (app.sync_busy()) return true;
+    return !addon.leave_workspace(app);
+}
+
 // One workspace action waiting for a sync to land (usually under a second, since any edit
 // starts an auto-sync). A newer request replaces an older one.
 pub const Later = enum { none, switch_to, create, remove, undo };
@@ -77,7 +85,13 @@ pub fn later(app: *App, kind: Later, id: []const u8) void {
 pub fn tick(app: *App, now_s: f64) void {
     if (later_kind == .none) return;
     if (later_since < 0) later_since = now_s;
-    if (busy(app)) {
+    // Asked again each time: a sync may turn out to be one a switch can leave.
+    const waits = switch (later_kind) {
+        .none => false,
+        .switch_to, .create => must_wait(app),
+        .remove, .undo => busy(app),
+    };
+    if (waits) {
         if (now_s - later_since > LATER_MAX_S) {
             later_kind = .none;
             app.toast("The sync is taking long. Try again.", .destructive);
@@ -107,7 +121,7 @@ pub fn create(app: *App) void {
     if (!app.store_ok) return;
     if (app.registry.len >= workspace_registry.MAX) return app.toast(FULL_MSG, .destructive);
     if (run_blocks(app)) return; // before the folder exists, so none is left unopened
-    if (busy(app)) return later(app, .create, "");
+    if (must_wait(app)) return later(app, .create, "");
     var buf: [ids.MAX]u8 = undefined;
     var name_buf: [32]u8 = undefined;
     const name = fresh_name(app, &name_buf);

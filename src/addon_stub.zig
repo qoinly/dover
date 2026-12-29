@@ -108,6 +108,13 @@ pub fn busy(app: anytype) bool {
     return false;
 }
 
+// The open workspace is about to change: true when nothing the addon has in flight must land in
+// it first. Asked only for a switch or a create; a removal waits for busy to clear.
+pub fn leave_workspace(app: anytype) bool {
+    _ = app;
+    return true;
+}
+
 // A workspace is gone from this device for good: drop anything the addon kept for it.
 pub fn workspace_removed(app: anytype, id: []const u8) void {
     _ = app;
