@@ -504,6 +504,7 @@ const State = struct {
     form: std.ArrayList(model.KeyValueEntry) = .empty,
     files_off: usize = 0,
     auth: model.Auth = .{ .kind = .none },
+    no_auth: bool = false,
     left_out: std.ArrayList([]const u8) = .empty,
 
     fn leave(st: *State, flag: []const u8, value: ?[]const u8) !void {
@@ -632,7 +633,9 @@ fn add_header(st: *State, flag: []const u8, v: []const u8) !void {
     if (std.mem.indexOfScalar(u8, v, ':')) |c| {
         const name = std.mem.trim(u8, v[0..c], " \t");
         const value = std.mem.trim(u8, v[c + 1 ..], " \t");
-        // "Name:" with nothing after it removes a header curl would send: nothing to add.
+        // "Name:" with nothing after it removes a header curl would send: nothing to add. For
+        // Authorization that is the credential -u or --oauth2-bearer would have sent.
+        if (name.len > 0 and value.len == 0 and std.ascii.eqlIgnoreCase(name, "Authorization")) st.no_auth = true;
         if (name.len == 0 or value.len == 0) return;
         // HTTP/2 pseudo-headers (":authority") are the URL's, never a header line.
         if (name[0] == ':') return;
@@ -703,8 +706,9 @@ fn add_form(st: *State, flag: []const u8, v: []const u8, literal: bool) !void {
 }
 
 // Dover writes these itself: one pasted beside its own would go out twice or disagree with the
-// body, and an encoding it cannot decode would show the answer as noise.
-const own_headers = [_][]const u8{ "Content-Length", "Transfer-Encoding", "Connection", "Accept-Encoding", "TE", "Upgrade", "Expect", "Keep-Alive" };
+// body, and an encoding it cannot decode would show the answer as noise. Proxy credentials are
+// for a proxy, never the server.
+const own_headers = [_][]const u8{ "Content-Length", "Transfer-Encoding", "Connection", "Accept-Encoding", "TE", "Upgrade", "Expect", "Keep-Alive", "Proxy-Authorization" };
 
 fn finish(st: *State) Error!Parsed {
     const a = st.a;
@@ -738,7 +742,7 @@ fn finish(st: *State) Error!Parsed {
     var out: Parsed = .{ .url = url, .files_off = st.files_off };
     out.headers = try checked_headers(st);
     // As in curl, an Authorization header given outright is the one sent.
-    out.auth = if (header_index(out.headers, "Authorization") != null) .{ .kind = .none } else try checked_auth(st);
+    out.auth = if (st.no_auth or header_index(out.headers, "Authorization") != null) .{ .kind = .none } else try checked_auth(st);
     if (st.form.items.len > 0) {
         out.body = .{ .kind = .multipart, .form_entries = try st.form.toOwnedSlice(a) };
     } else if (has_data and !st.get) {
@@ -774,9 +778,15 @@ fn url_ok(url: []const u8) bool {
     for (url) |c| if (c == ' ' or c == '\t') return false;
     const sep = std.mem.indexOfScalar(u8, url, ':') orelse return true;
     const scheme = url[0..sep];
-    // host:port has no scheme; file:/etc/passwd and mailto:x do, without the //.
-    const port = sep + 1 < url.len and std.ascii.isDigit(url[sep + 1]);
-    if (!is_scheme(scheme) or (port and !std.mem.startsWith(u8, url[sep..], "://"))) return true;
+    if (!is_scheme(scheme)) return true;
+    if (!std.mem.startsWith(u8, url[sep..], "://")) {
+        // curl reads host:port and user:pass@host without a scheme as http; file:/etc/passwd
+        // and mailto:x name one without the //.
+        const next = if (sep + 1 < url.len) url[sep + 1] else 0;
+        if (std.ascii.isDigit(next) or next == '{') return true;
+        const slash = std.mem.indexOfScalar(u8, url, '/') orelse url.len;
+        if (std.mem.indexOfScalar(u8, url[0..slash], '@') != null) return true;
+    }
     return std.ascii.eqlIgnoreCase(scheme, "http") or std.ascii.eqlIgnoreCase(scheme, "https");
 }
 
@@ -1303,7 +1313,7 @@ test "curl: what curl itself does with HEAD, Authorization and odd schemes" {
     const hop = try parse(a, "curl https://a.test -H 'TE: trailers' -H 'Upgrade: h2c' -H 'Expect: 100-continue' -H 'Keep-Alive: 5' -H 'X: 1'");
     try testing.expectEqual(@as(usize, 1), hop.headers.len);
     try testing.expectError(error.BadUrl, parse(a, "curl file:/etc/passwd"));
-    try testing.expectError(error.BadUrl, parse(a, "curl mailto:a@b.test"));
+    try testing.expectError(error.BadUrl, parse(a, "curl mailto:x"));
     try testing.expectEqualStrings("localhost:8080/x", (try parse(a, "curl localhost:8080/x")).url);
     try testing.expectEqualStrings("{{BASE}}://x", (try parse(a, "curl {{BASE}}://x")).url);
     const bundled = try parse(a, "curl -sd @body.json https://a.test");
@@ -1311,4 +1321,20 @@ test "curl: what curl itself does with HEAD, Authorization and odd schemes" {
     const quoted = try parse(a, "curl https://a.test -F 'a\"b=1' -F 'k=@/tmp/a\"b' -F ok=1");
     try testing.expectEqual(@as(usize, 1), quoted.body.form_entries.len);
     try testing.expectEqual(@as(usize, 2), quoted.left_out.len);
+}
+
+test "curl: URLs without a scheme, an Authorization removal and proxy credentials" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqualStrings("localhost:{{PORT}}/x", (try parse(a, "curl localhost:{{PORT}}/x")).url);
+    try testing.expectEqualStrings("alice:secret@api.test/x", (try parse(a, "curl alice:secret@api.test/x")).url);
+    try testing.expectError(error.BadUrl, parse(a, "curl file:/x@y"));
+    const removed = try parse(a, "curl -u a:b -H 'Authorization:' https://a.test");
+    try testing.expectEqual(model.Auth.Kind.none, removed.auth.kind);
+    try testing.expectEqual(@as(usize, 0), removed.headers.len);
+    const bearer = try parse(a, "curl --oauth2-bearer t -H 'authorization:' https://a.test");
+    try testing.expectEqual(model.Auth.Kind.none, bearer.auth.kind);
+    const proxy = try parse(a, "curl -H 'Proxy-Authorization: Basic eDp5' -H 'X: 1' https://a.test");
+    try testing.expectEqual(@as(usize, 1), proxy.headers.len);
 }
