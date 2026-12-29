@@ -59,14 +59,19 @@ pub fn changed(before: []const u8, now: []const u8) usize {
 }
 
 // The clipboard holds the command in the bar: the same bytes but for white space, which the field
-// folds. Only a bar the field cut at its size may hold less than the clipboard.
+// folds. The bar may hold less when the field cut it at its size, or kept the first lines only
+// (a Windows one-line field drops the rest of a multi-line paste).
 pub fn matches(clip: []const u8, now: []const u8) bool {
     var i: usize = 0;
     var j: usize = 0;
     while (true) {
+        const gap = i;
         while (i < clip.len and std.ascii.isWhitespace(clip[i])) i += 1;
         while (j < now.len and std.ascii.isWhitespace(now[j])) j += 1;
-        if (j == now.len) return i == clip.len or now.len + 4 > FIELD;
+        if (j == now.len) {
+            if (i == clip.len or now.len + 4 > FIELD) return true;
+            return j > 0 and std.mem.indexOfAny(u8, clip[gap..i], "\r\n") != null;
+        }
         if (i == clip.len or clip[i] != now[j]) return false;
         i += 1;
         j += 1;
@@ -262,6 +267,11 @@ test "paste_curl: the clipboard must hold the bar's command, white space aside" 
     // The bar holding only the start of the clipboard is not this paste, unless the field cut it.
     try testing.expect(!matches("curl https://a.test -H 'x: 1'", "curl https://a.test"));
     try testing.expect(!matches("curl https://a.test", "curl https://a.test -H 'x: 1'"));
+    // The first lines of a multi-line paste, cut at a line break; never mid-line.
+    try testing.expect(matches("curl 'https://a.test/x' \\\r\n  -H 'accept: */*'", "curl 'https://a.test/x' \\"));
+    try testing.expect(matches("curl https://a.test \\\n -H 'a: 1' \\\n -d x=1", "curl https://a.test \\ -H 'a: 1' \\"));
+    try testing.expect(!matches("curl https://a.test/x\n", "curl https://a.test/"));
+    try testing.expect(!matches("\ncurl https://a.test", ""));
     var buf: [FIELD + 16]u8 = undefined;
     @memcpy(buf[0..20], "curl https://a.test/");
     @memset(buf[20..FIELD], 'x');
