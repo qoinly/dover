@@ -9,7 +9,8 @@ const TextSpan = ta.TextSpan;
 // those boundaries every STRIDE bytes (checkpoints) and lexes only from the one before the
 // window an editor draws, so a frame costs the window, not the text.
 
-pub const Lang = enum { json, xml, js, gql, snippet };
+// jsonc: JSON whose // and /* */ notes are taken out before it is sent, so they read as notes.
+pub const Lang = enum { json, jsonc, xml, js, gql, snippet };
 
 // What a token is; the colour comes from the theme when it is drawn, so a theme switch keeps
 // every checkpoint.
@@ -36,7 +37,8 @@ pub fn step(lang: Lang, src: []const u8, i: usize, f: Flags) Step {
     std.debug.assert(i < src.len);
     std.debug.assert(src.len <= std.math.maxInt(u32));
     const s = switch (lang) {
-        .json => json_step(src, i, f),
+        .json => json_step(src, i, f, false),
+        .jsonc => json_step(src, i, f, true),
         .xml => xml_step(src, i, f),
         .js => js_step(src, i, f, &JS_KEYWORDS, &JS_GLOBALS, false),
         .snippet => js_step(src, i, f, &SNIPPET_KEYWORDS, &.{}, true),
@@ -80,8 +82,19 @@ fn ahead(src: []const u8, i: usize, comptime skip: []const u8) u8 {
     return if (j < stop) src[j] else 0;
 }
 
-fn json_step(src: []const u8, i: usize, f: Flags) Step {
+fn json_step(src: []const u8, i: usize, f: Flags, notes: bool) Step {
     const c = src[i];
+    const next: u8 = if (i + 1 < src.len) src[i + 1] else 0;
+    if (notes and c == '/' and next == '/') {
+        const nl = std.mem.indexOfAnyPos(u8, src, i + 2, "\r\n") orelse src.len;
+        return tok(i, nl, .com, f);
+    }
+    // An unclosed /* runs to the end, as it does in any editor: one token the checkpoints can
+    // keep, where a plain / that turned into a note when a */ is typed far below could not.
+    if (notes and c == '/' and next == '*') {
+        const close = std.mem.indexOfPos(u8, src, i + 2, "*/");
+        return tok(i, if (close) |e| e + 2 else src.len, .com, f);
+    }
     if (c == '"') {
         const end = quoted_end(src, i, '"', true);
         // A string followed by ':' is an object key.
@@ -801,4 +814,24 @@ test "a bare URL in a snippet is not a comment; a comment after a space still is
     try testing.expectEqual(@as(usize, 2), comments);
     // JavaScript keeps reading `//` anywhere as a comment.
     try testing.expectEqual(Role.com, step(.js, "a//b", 1, .{}).role.?);
+}
+
+test "json notes are comments and a // inside a string is not" {
+    const src = "/* a\nb */\n// c\n{\n  // d\r\n  \"u\": \"https://x//y\", /* e */ \"n\": 1\n}";
+    var i: usize = 0;
+    var f: Flags = .{};
+    var notes: std.ArrayList([]const u8) = .empty;
+    defer notes.deinit(testing.allocator);
+    while (i < src.len) {
+        const s = step(.jsonc, src, i, f);
+        if (s.role == .com) try notes.append(testing.allocator, src[s.start..s.end]);
+        if (s.role == .str) try testing.expectEqualStrings("\"https://x//y\"", src[s.start..s.end]);
+        i = s.end;
+        f = s.after;
+    }
+    const want = [_][]const u8{ "/* a\nb */", "// c", "// d", "/* e */" };
+    try testing.expectEqual(want.len, notes.items.len);
+    for (want, notes.items) |w, g| try testing.expectEqualStrings(w, g);
+    // Plain JSON is sent as typed: no notes there.
+    try testing.expect(step(.json, src, 0, .{}).role != .com);
 }
