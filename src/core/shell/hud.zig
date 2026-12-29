@@ -44,7 +44,7 @@ pub fn view(f: *Frame, app: *App) ?*Node {
     if (update_ui.view(f, app)) |n| layers.append(f.arena, n) catch {}; // the update pill, above the toasts
     if (detail_hud.view(f, app)) |n| layers.append(f.arena, n) catch {}; // latency/size hover panels
     if (grpc_legend.view(f, app)) |n| layers.append(f.arena, n) catch {}; // gRPC call-type badge legend
-    if (var_hint.tooltip(f, app)) |n| layers.append(f.arena, n) catch {};
+    var_hint.tooltips(f, app, &layers);
     if (chip_tip.view(f, app)) |n| layers.append(f.arena, n) catch {}; // the git chip's hover hints
     if (completion.hud(f, app)) |n| layers.append(f.arena, n) catch {}; // topmost: over the editor
     if (var_complete.hud(f, app)) |n| layers.append(f.arena, n) catch {}; // {{var}} popup over single-line fields

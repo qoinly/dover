@@ -6,6 +6,7 @@ const Node = zigui.Node;
 const App = @import("../../app.zig").App;
 const model = @import("../../model/root.zig");
 const ta = zigui.kit.textarea;
+const code_editor = @import("../../core/widget/code_editor.zig");
 const select_field = @import("../../core/widget/select_field.zig");
 const kv_editor = @import("../../core/widget/kv_editor.zig");
 const overlay = @import("../../core/shell/overlay.zig");
@@ -56,8 +57,9 @@ fn area(f: *Frame, app: *App) *Node {
 
 fn code(f: *Frame, app: *App) *Node {
     std.debug.assert(app.editors.body_kind == .json or app.editors.body_kind == .raw);
+    const notes = app.editors.body_kind == .json and app.settings.json_comments;
     const span_fn: ?ta.SpanFn = if (app.editors.body_kind == .json)
-        app.editors.highlight(.body, .json, f.theme)
+        app.editors.highlight(.body, if (notes) .jsonc else .json, f.theme)
     else
         null;
     const ed = zigui.textarea(&app.editors.body, .{
@@ -68,6 +70,8 @@ fn code(f: *Frame, app: *App) *Node {
         .wrap = app.settings.word_wrap,
         .line_numbers = true,
         .code_edits = true,
+        // Only where notes are taken out before sending; otherwise they would go out as typed.
+        .comments = if (notes) code_editor.C_COMMENTS else .{},
         .folding = true,
         .match_ranges = find.ranges_for(app, .body),
         .active_match = find.active_for(app, .body),

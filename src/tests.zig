@@ -13,6 +13,9 @@ test {
     _ = @import("net/http/conn.zig");
     _ = @import("net/fetch.zig");
     _ = @import("net/http/builder.zig");
+    _ = @import("modules/collections/import/curl.zig");
+    _ = @import("modules/request/paste_curl.zig");
+    _ = @import("net/http/json_comments.zig");
     _ = @import("model/url_query.zig");
     _ = @import("modules/response/pretty.zig");
     _ = @import("modules/response/browser.zig");

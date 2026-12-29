@@ -5,6 +5,7 @@ const Node = zigui.Node;
 const Rgba = zigui.Rgba;
 const App = @import("../../app.zig").App;
 const sse = @import("../../net/sse.zig");
+const response_panel = @import("response_panel.zig");
 const color_maps = @import("../../core/theme/color_maps.zig");
 const fonts = @import("../../core/theme/fonts.zig");
 
@@ -76,10 +77,12 @@ fn stats(f: *Frame, stream: *sse.SseStream, phase: sse.SseStream.Phase, snap: ss
 fn body(f: *Frame, app: *App, stream: *sse.SseStream, phase: sse.SseStream.Phase, snap: sse.SseStream.Snapshot, now_ms: i64) *Node {
     const t = f.theme;
     if (phase == .failed) {
-        return zigui.col(.{ .grow = 1, .cross = .center, .justify = .center, .pad = .{ .px = 24 }, .gap = .{ .px = 6 } }, &.{
-            zigui.text("Stream failed", .{ .size = 13, .weight = .semi_bold, .color = color_maps.status_color(500, t) }),
-            zigui.text(stream.err, .{ .size = 12, .muted = true }),
-        });
+        const hint = response_panel.error_hint(stream.err);
+        const head = zigui.text("Stream failed", .{ .size = 13, .weight = .semi_bold, .color = color_maps.status_color(500, t) });
+        const why = zigui.text(stream.err, .{ .size = 12, .muted = true });
+        const all = [_]*Node{ head, why, zigui.text(hint, .{ .size = 12, .muted = true }) };
+        const kids = f.arena.dupe(*Node, all[0..if (hint.len == 0) 2 else 3]) catch &.{};
+        return zigui.col(.{ .grow = 1, .cross = .center, .justify = .center, .pad = .{ .px = 24 }, .gap = .{ .px = 6 } }, kids);
     }
     if (snap.events.len == 0) {
         const ws = app.editors.protocol == .websocket;

@@ -2,6 +2,7 @@ const std = @import("std");
 const focus_mode = @import("../../mobile/focus_mode.zig");
 const builtin = @import("builtin");
 const zigui = @import("zigui");
+const code_editor = @import("../../core/widget/code_editor.zig");
 const Frame = zigui.Frame;
 const Node = zigui.Node;
 const App = @import("../../app.zig").App;
@@ -125,6 +126,7 @@ fn editor(f: *Frame, app: *App) *Node {
         .font_family = MONO,
         .line_numbers = true,
         .code_edits = true,
+        .comments = code_editor.C_COMMENTS,
         .folding = true,
         .match_ranges = find.ranges_for(app, t),
         .active_match = find.active_for(app, t),

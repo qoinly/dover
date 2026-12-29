@@ -278,6 +278,7 @@ pub fn start(app: *App, target_id: []const u8, opts: Options) StartError!*RunSta
             .timeout_ms = app.settings.request_timeout_ms,
             .verify_tls = app.settings.ssl_verify,
             .send_cookies = app.settings.send_cookies,
+            .json_comments = app.settings.json_comments,
             .client_certs = client_certs_store.load(app.sys, a),
             .files = run_files(app, a),
         },

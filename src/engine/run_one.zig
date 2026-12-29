@@ -7,6 +7,7 @@ const Sys = @import("../platform/sys.zig").Sys;
 const model = @import("../model/root.zig");
 const VarStore = @import("../store/VarStore.zig");
 const build = @import("../net/http/builder.zig");
+const json_comments = @import("../net/http/json_comments.zig");
 const http = @import("../net/http/http.zig");
 const conn = @import("../net/http/conn.zig");
 const cookies = @import("../net/http/cookies.zig");
@@ -41,6 +42,7 @@ pub const NetOpts = struct {
     timeout_ms: u32 = 30000,
     verify_tls: bool = true,
     send_cookies: bool = true,
+    json_comments: bool = true,
     // Shared cancel for a whole run: the UI aborts the in-flight request through it (and the runner
     // checks it between requests). Null = a private one-shot cancel, as for a standalone send.
     cancel: ?*conn.Cancel = null,
@@ -172,6 +174,8 @@ pub fn run_one(sys: Sys, arena: std.mem.Allocator, sc: script_run.ScriptCtx, ite
             res.console = pre.console;
             return res;
         }
+        if (net.json_comments and eff.body.kind == .json)
+            eff.body.raw_text = json_comments.strip(arena, eff.body.raw_text) catch eff.body.raw_text;
         const built = build.build(sys, arena, eff, send_map, net.files) catch |e| {
             res.err = if (e == error.FileNeedsConsent)
                 refused_message(arena, net)

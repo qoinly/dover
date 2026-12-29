@@ -23,6 +23,10 @@ const L_LIT = zigui.Rgba.from_hex(0x7e22ce); // purple-700
 const L_COM = zigui.Rgba.from_hex(0x94a3b8); // slate-400
 const L_TYP = zigui.Rgba.from_hex(0xa16207); // yellow-700
 
+// The comment markers each editor's language has, for the textarea's Cmd+/ toggles.
+pub const C_COMMENTS: ta.CommentSyntax = .{ .line = "//", .block_open = "/*", .block_close = "*/" };
+pub const GQL_COMMENTS: ta.CommentSyntax = .{ .line = "#" };
+
 const Palette = struct { key: zigui.Rgba, str: zigui.Rgba, num: zigui.Rgba, lit: zigui.Rgba, com: zigui.Rgba, typ: zigui.Rgba };
 
 // True when the theme background reads light: same luminance test as color_maps,

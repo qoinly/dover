@@ -4,6 +4,7 @@ const request_panel = @import("request_panel.zig");
 const Editors = @import("Editors.zig");
 const builtin = @import("builtin");
 const zigui = @import("zigui");
+const code_editor = @import("../../core/widget/code_editor.zig");
 const Frame = zigui.Frame;
 const Node = zigui.Node;
 const App = @import("../../app.zig").App;
@@ -181,6 +182,7 @@ fn query_editor(f: *Frame, app: *App) *Node {
         .wrap = app.settings.word_wrap,
         .line_numbers = true,
         .code_edits = true,
+        .comments = code_editor.GQL_COMMENTS,
         .font_family = MONO,
         .match_ranges = find.ranges_for(app, .body),
         .active_match = find.active_for(app, .body),

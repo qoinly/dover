@@ -21,8 +21,14 @@ const OP_W: f32 = 132;
 const GRAD_W: f32 = 34; // the "convert to test()" column
 const DEL_W: f32 = 40;
 const MONO = fonts.mono;
-// Cell ids distinct from the kv_editor's (KV_BASE 1000, up to ~1300).
+// Cell ids distinct from the kv_editor's (KV_BASE 1000, up to ~1470).
 const ASSERT_BASE: u32 = 2000;
+comptime {
+    // Each run of row ids stops short of the next fixed id above it: the dialog names at 5000,
+    // the URL field at 8100.
+    std.debug.assert(ASSERT_BASE + Editors.MAX_KV < 5000);
+    std.debug.assert(assert_complete.EXPR_BASE + Editors.MAX_KV < 8100);
+}
 
 pub fn view(f: *Frame, app: *App) *Node {
     const set = &app.editors.assert_set;

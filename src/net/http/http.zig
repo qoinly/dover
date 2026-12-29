@@ -342,6 +342,7 @@ pub fn fetch(sys: Sys, url: []const u8, opts: FetchOptions, cancel: *conn.Cancel
 fn fetch_on(s: *conn.Session, a: std.mem.Allocator, target: Target, opts: FetchOptions, cancel: *conn.Cancel, sink: Sink, status: *u16) !void {
     cancel.arm(s.fd());
     if (cancel.canceled()) return error.Canceled;
+    try check_head(&.{}, target);
     const w = s.writer();
     try w.print("GET {s} HTTP/1.1\r\n", .{target.path});
     const default_port = (target.secure and target.port == 443) or (!target.secure and target.port == 80);
@@ -473,6 +474,7 @@ fn stream_sse_impl(sys: Sys, built: build.BuiltRequest, opts: Options, cancel: *
     const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(io, .real).nanoseconds, std.time.ns_per_ms));
     var head_buf: std.Io.Writer.Allocating = .init(a);
     const hw = &head_buf.writer;
+    try check_head(built.headers, target);
     try hw.print("{s} {s} HTTP/1.1\r\n", .{ @tagName(built.method), target.path });
     const default_port = (target.secure and target.port == 443) or (!target.secure and target.port == 80);
     if (default_port) try hw.print("Host: {s}\r\n", .{target.host}) else try hw.print("Host: {s}:{d}\r\n", .{ target.host, target.port });
@@ -632,6 +634,7 @@ fn header_value(rec: *Rec, name: []const u8) ?[]const u8 {
 // itself replaces Dover's default of that name: sent twice, a server joins the two
 // ("Accept: */*,application/json") or takes the wrong one.
 fn write_head_start(hw: *std.Io.Writer, built: build.BuiltRequest, target: Target) !void {
+    try check_head(built.headers, target);
     try hw.print("{s} {s} HTTP/1.1\r\n", .{ @tagName(built.method), target.path });
     const default_port = (target.secure and target.port == 443) or (!target.secure and target.port == 80);
     if (has_header(built.headers, "Host")) {
@@ -675,6 +678,31 @@ test "a header the request sets replaces Dover's default of that name, whatever 
     try write_head_start(&out.writer, with_host, target);
     try testing.expectEqual(@as(usize, 1), count_ci(out.written(), "host:"));
     try testing.expect(std.mem.indexOf(u8, out.written(), "api.example.com") == null);
+}
+
+// A CR or LF would end a head line early, and the rest would be read as lines of their own.
+pub fn check_head(headers: []const build.Header, target: Target) error{LineBreakInHead}!void {
+    if (breaks_line(target.path) or breaks_line(target.host)) return error.LineBreakInHead;
+    for (headers) |h| if (breaks_line(h.name) or breaks_line(h.value)) return error.LineBreakInHead;
+}
+
+fn breaks_line(s: []const u8) bool {
+    return std.mem.indexOfAny(u8, s, "\r\n") != null;
+}
+
+test "a line break in a header, the host or the path never reaches the head" {
+    const target: Target = .{ .secure = true, .host = "api.example.com", .port = 443, .path = "/v1" };
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    const split = [_]build.Header{.{ .name = "X-A", .value = "a\r\nTransfer-Encoding: chunked" }};
+    const req: build.BuiltRequest = .{ .method = .GET, .url = "https://api.example.com/v1", .headers = &split, .body = "" };
+    try testing.expectError(error.LineBreakInHead, write_head_start(&out.writer, req, target));
+    const named = [_]build.Header{.{ .name = "X-A\nX-B", .value = "1" }};
+    try testing.expectError(error.LineBreakInHead, write_head_start(&out.writer, .{ .method = .GET, .url = "", .headers = &named, .body = "" }, target));
+    var bad_path = target;
+    bad_path.path = "/v1 HTTP/1.1\r\nHost: evil\r\n\r\n";
+    try testing.expectError(error.LineBreakInHead, write_head_start(&out.writer, .{ .method = .GET, .url = "", .headers = &.{}, .body = "" }, bad_path));
+    try testing.expectEqual(@as(usize, 0), out.written().len);
 }
 
 // How many header lines of `head` start with `name` (lower case, with its colon).

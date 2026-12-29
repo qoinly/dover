@@ -15,7 +15,7 @@ const MAX = Editors.MAX_KV;
 
 pub const PathVars = struct {
     set: KvSet = .{},
-    // Where `sync` builds the next rows: a table is over 100 KB, too much for a stack.
+    // Where `sync` builds the next rows: a table is over 250 KB, too much for a stack.
     next: KvSet = .{},
     stash: [MAX]KvRow = undefined,
     stash_len: usize = 0,
@@ -70,7 +70,15 @@ pub const PathVars = struct {
             self.next.count += 1;
         }
         for (self.set.rows[0..self.set.count]) |*row| self.put_aside(row);
-        self.set = self.next;
+        // Only the live rows: a whole set copy would write every unused row (made resident) and,
+        // in a Debug build, go through a stack temporary the size of the table.
+        for (self.next.rows[0..self.next.count], self.set.rows[0..self.next.count]) |*src, *dst| {
+            dst.* = src.*;
+        }
+        self.set.count = self.next.count;
+        self.set.hidden = self.next.hidden;
+        self.set.rest = self.next.rest;
+        self.set.rest_lost = self.next.rest_lost;
         std.debug.assert(self.set.count == names.len);
         std.debug.assert(self.url_hash == h);
     }

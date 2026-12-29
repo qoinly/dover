@@ -19,6 +19,10 @@ const MONO = fonts.mono;
 // Distinct text_input id per cell: KV_BASE + set*100 + row*2 + col. Clear of the
 // URL field (40) and the dialog fields.
 const KV_BASE: u32 = 1000;
+comptime {
+    // A table's cells must stay inside its block of 100 ids.
+    std.debug.assert(@import("../../modules/request/Editors.zig").MAX_KV * 2 <= 100);
+}
 
 // The touch list in the platform's own terms. Material: the section label as its list
 // headers set it (14sp medium, primary), M3's 12dp card corner, and the Text/File switch as

@@ -22,7 +22,9 @@ const ROOM: usize = 16 << 10;
 // A Preview re-indent longer than this shows the body as received: indenting a deeply nested
 // minified body can multiply it.
 const PRETTY_MAX: usize = 2 * model.ResponseRecord.BODY_CAP;
-pub const MAX_KV = 16; // rows per params/headers/form table
+// Rows per params/headers/form table. A browser's "Copy as cURL" carries 15 to 20 headers on
+// its own, so 16 refused real pastes; an unused row costs no resident memory (.bss, unread).
+pub const MAX_KV = 32;
 const KV_ID_CAP = 64; // ids.SAFE_MAX, the longest id the store takes: a Dover Legacy id (a UUID) is longer than one Dover mints
 
 // A single editable key-value row (a params/headers/form entry). key + value are
@@ -445,6 +447,73 @@ fn seed_from(self: *Editors, req: *const model.Request) void {
     self.bearer_len = req.auth.bearer_token.len;
     self.basic_user_len = req.auth.basic_username.len;
     self.basic_pass_len = req.auth.basic_password.len;
+}
+
+pub const Parts = struct {
+    method: model.Method,
+    url: []const u8,
+    params: []const model.KeyValueEntry = &.{},
+    path_variables: []const model.KeyValueEntry = &.{},
+    headers: []const model.KeyValueEntry = &.{},
+    body: model.Body = .{},
+    auth: model.Auth = .{},
+};
+
+// Whether `p` fits the editors whole: a part cut to fit would read back as the stored request's
+// (the overflow rule), and a row past `rows_max` would be sent with no row to show it.
+pub fn parts_fit(p: Parts, rows_max: usize) bool {
+    const FIELD = @typeInfo(@FieldType(zigui.TextField, "buf")).array.len;
+    if (p.params.len + query_pairs(p.url) > rows_max) return false;
+    if (p.headers.len > rows_max or p.body.form_entries.len > rows_max) return false;
+    if (p.url.len > FIELD) return false;
+    if (p.body.raw_text.len > REQ_BODY_MAX) return false;
+    const fields = [_][]const u8{ p.auth.bearer_token, p.auth.basic_username, p.auth.basic_password };
+    for (fields) |s| if (s.len > FIELD) return false;
+    for ([_][]const model.KeyValueEntry{ p.params, p.path_variables, p.headers, p.body.form_entries }) |rows| {
+        for (rows) |e| if (e.key.len > FIELD or e.value.len > FIELD) return false;
+    }
+    return true;
+}
+
+// The keyed pairs of a URL's query, each of which takes a params row.
+fn query_pairs(url: []const u8) usize {
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, url_query.split(url).query, '&');
+    while (it.next()) |pair| {
+        const key = pair[0 .. std.mem.indexOfScalar(u8, pair, '=') orelse pair.len];
+        if (key.len > 0) n += 1;
+    }
+    return n;
+}
+
+// Replace what `p` covers and keep the rest (scripts, checks, protocol). The caller checked
+// parts_fit(p), and `p` must not point into these editors: every part is copied in.
+pub fn set_parts(self: *Editors, p: Parts) void {
+    std.debug.assert(parts_fit(p, std.math.maxInt(usize)));
+    std.debug.assert(self.protocol == .http);
+    const rest = if (self.rest_arena) |*ar| ar.allocator() else blk: {
+        self.rest_arena = .init(self.gpa);
+        break :blk self.rest_arena.?.allocator();
+    };
+    self.method = p.method;
+    self.url.set(p.url);
+    self.url_overflow = false;
+    self.url_len = p.url.len;
+    self.path_vars.seed(p.path_variables, p.url);
+    const q = url_query.normalize(rest, p.url, p.params) catch url_query.Normal{ .url = p.url, .params = p.params };
+    seed_kv(&self.params_set, q.params, rest);
+    self.seed_query(q);
+    seed_kv(&self.header_set, p.headers, rest);
+    self.body_kind = p.body.kind;
+    self.body_overflow = !self.load(&self.body, &self.body_buf, p.body.raw_text, REQ_BODY_MAX, ROOM);
+    seed_kv(&self.form_set, p.body.form_entries, rest);
+    self.auth_kind = p.auth.kind;
+    self.bearer_overflow = seed_field(&self.bearer, p.auth.bearer_token);
+    self.basic_user_overflow = seed_field(&self.basic_user, p.auth.basic_username);
+    self.basic_pass_overflow = seed_field(&self.basic_pass, p.auth.basic_password);
+    self.bearer_len = p.auth.bearer_token.len;
+    self.basic_user_len = p.auth.basic_username.len;
+    self.basic_pass_len = p.auth.basic_password.len;
 }
 
 // Seed the editors from the tab's on-disk working copy if one exists (unsaved edits),
@@ -1644,7 +1713,8 @@ test "with rows past the table's room, the bar's query is the table's and a type
     ed.ensure(null, tab);
     const shown = try std.testing.allocator.dupe(u8, ed.url.slice());
     defer std.testing.allocator.free(shown);
-    try std.testing.expect(std.mem.endsWith(u8, shown, "k16=v")); // the row past the room too
+    const last = std.fmt.comptimePrint("k{d}=v", .{MAX_KV});
+    try std.testing.expect(std.mem.endsWith(u8, shown, last)); // the row past the room too
     ed.url.set("https://h/q?only=1");
     ed.ensure(null, tab);
     try std.testing.expectEqualStrings("https://h/q", ed.url.slice()[0..11]); // the base edit stays
@@ -1932,6 +2002,7 @@ test "rows past the table's room are carried through a save as stored, never dro
     var ed: Editors = .{ .gpa = std.testing.allocator };
     defer ed.deinit();
     const N = MAX_KV + 5;
+    const LAST = std.fmt.comptimePrint("h{d}", .{N - 1});
     var names: [N][8]u8 = undefined;
     var headers: [N]model.KeyValueEntry = undefined;
     var asserts: [N]model.Assert = undefined;
@@ -1962,8 +2033,9 @@ test "rows past the table's room are carried through a save as stored, never dro
     try std.testing.expectEqual(@as(usize, N - 1), out.headers.len);
     try std.testing.expectEqualStrings("edited", out.headers[0].value);
     try std.testing.expectEqualStrings("h2", out.headers[1].key);
-    try std.testing.expectEqualStrings("h16", out.headers[MAX_KV - 1].key);
-    try std.testing.expectEqualStrings("h20", out.headers[N - 2].key);
+    const at_room = std.fmt.comptimePrint("h{d}", .{MAX_KV});
+    try std.testing.expectEqualStrings(at_room, out.headers[MAX_KV - 1].key);
+    try std.testing.expectEqualStrings(LAST, out.headers[N - 2].key);
     // The rest is the tab's own: it goes into a working copy made on a blank base, and
     // stays when the request it was read from changes or goes away under the tab.
     {
@@ -1971,7 +2043,7 @@ test "rows past the table's room are carried through a save as stored, never dro
         const copy = ed.apply_to(&blank);
         try std.testing.expectEqual(@as(usize, N - 1), copy.headers.len);
         try std.testing.expectEqual(@as(usize, N), copy.assertions.len);
-        try std.testing.expectEqualStrings("h20", copy.headers[N - 2].key);
+        try std.testing.expectEqualStrings(LAST, copy.headers[N - 2].key);
         // The stored rest changed under the tab: that reads as a difference, not as clean.
         var moved = headers;
         moved[N - 1].value = "other";
@@ -1982,9 +2054,10 @@ test "rows past the table's room are carried through a save as stored, never dro
         const fewer: model.Request = .{ .id = "r", .name = "R", .method = .GET, .url = "/x", .headers = headers[0..3] };
         const later = ed.apply_to(&fewer);
         try std.testing.expectEqual(@as(usize, N - 1), later.headers.len);
-        try std.testing.expectEqualStrings("h16", later.headers[MAX_KV - 1].key);
-        try std.testing.expectEqualStrings("h20", later.headers[N - 2].key);
-        try std.testing.expectEqualStrings("h20", later.assertions[N - 1].expr);
+        const want = std.fmt.comptimePrint("h{d}", .{MAX_KV});
+        try std.testing.expectEqualStrings(want, later.headers[MAX_KV - 1].key);
+        try std.testing.expectEqualStrings(LAST, later.headers[N - 2].key);
+        try std.testing.expectEqualStrings(LAST, later.assertions[N - 1].expr);
     }
     // A request that fits has nothing hidden and takes the plain path.
     const small: model.Request = .{ .id = "s", .name = "S", .method = .GET, .url = "/y", .headers = headers[0..3] };

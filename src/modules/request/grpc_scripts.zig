@@ -1,5 +1,6 @@
 const std = @import("std");
 const zigui = @import("zigui");
+const code_editor = @import("../../core/widget/code_editor.zig");
 const Frame = zigui.Frame;
 const Node = zigui.Node;
 const Editors = @import("Editors.zig");
@@ -81,6 +82,7 @@ fn editor(f: *Frame, app: *App) *Node {
         .font_family = MONO,
         .line_numbers = true,
         .code_edits = true,
+        .comments = code_editor.C_COMMENTS,
         .folding = true,
         .match_ranges = find.ranges_for(app, target),
         .active_match = find.active_for(app, target),

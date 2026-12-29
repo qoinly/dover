@@ -173,6 +173,7 @@ fn editor_view(f: *Frame, app: *App) *Node {
             .wrap = app.settings.word_wrap,
             .line_numbers = true,
             .code_edits = true,
+            .comments = code_editor.GQL_COMMENTS,
             .font_family = MONO,
             .on_focus = zigui.on(App, focus),
         }),

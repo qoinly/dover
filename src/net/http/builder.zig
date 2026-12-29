@@ -219,7 +219,8 @@ fn build_rest(
         if (!h.enabled or h.key.len == 0) continue;
         const name = std.mem.trim(u8, try subst(a, tctx, h.key, map), " \t");
         if (name.len == 0) continue; // a key of spaces names no header
-        const value = try subst(a, tctx, h.value, map);
+        // A value from a file (`cat token.txt`) often ends in a line break, which curl drops too.
+        const value = std.mem.trimEnd(u8, try subst(a, tctx, h.value, map), "\r\n");
         if (std.ascii.eqlIgnoreCase(name, "content-type")) {
             // A multipart body works only with the boundary Dover writes, and a URL-encoded one
             // only under its own type: a Content-Type left from another body kind is dropped.
@@ -233,7 +234,7 @@ fn build_rest(
     switch (req.auth.kind) {
         .none, .inherit => {}, // inherit is resolved before this; left unresolved it sends nothing
         .bearer => {
-            const tok = try subst(a, tctx, req.auth.bearer_token, map);
+            const tok = std.mem.trimEnd(u8, try subst(a, tctx, req.auth.bearer_token, map), "\r\n");
             try headers.append(a, .{ .name = "Authorization", .value = try std.fmt.allocPrint(a, "Bearer {s}", .{tok}) });
         },
         .basic => {
@@ -960,4 +961,23 @@ test "build: path variables fill their :name segments, the port and the query un
         .url = "https://api/items:batchGet",
     };
     try testing.expectEqualStrings("https://api/items:batchGet", try final_url(sys, a, bare, map));
+}
+
+test "build: a header or token value ending in a line break goes without it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var map: VarStore.Map = .{};
+    try map.put(a, "tok", .{ .value = "abc\n", .secret = false });
+    const req: model.Request = .{
+        .id = "",
+        .name = "",
+        .method = .GET,
+        .url = "https://a.test",
+        .headers = &.{.{ .id = "h", .key = "X-Key", .value = "{{tok}}" }},
+        .auth = .{ .kind = .bearer, .bearer_token = "{{tok}}\r\n" },
+    };
+    const b = try build(test_sys(), a, req, map, .{});
+    try testing.expectEqualStrings("abc", hval(b.headers, "X-Key").?);
+    try testing.expectEqualStrings("Bearer abc", hval(b.headers, "Authorization").?);
 }
