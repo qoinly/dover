@@ -11,6 +11,7 @@ const http = @import("http/http.zig");
 const conn = @import("http/conn.zig");
 const cookies = @import("http/cookies.zig");
 const build = @import("http/builder.zig");
+const json_comments = @import("http/json_comments.zig");
 const script_run = @import("../engine/script_run.zig");
 const assert_eval = @import("assert_eval.zig");
 const VarStore = @import("../store/VarStore.zig");
@@ -232,7 +233,15 @@ pub fn build_effective(app: *App, arena: std.mem.Allocator, files: file_gate.Gat
     if (eff.protocol == .graphql) eff.graphql.query = resolve_fragments(app, arena, rid, eff.graphql.query);
     const place = app.store.place_of(arena, rid) catch &.{};
     const map = app.var_store.resolve(arena, place) catch VarStore.Map{};
+    strip_json_notes(app, arena, &eff);
     return build.build(app.sys, arena, eff, map, files) catch null;
+}
+
+// The notes a JSON body may carry, taken out when Settings allows them. After the pre-request
+// script, which reads the body as the user wrote it.
+fn strip_json_notes(app: *const App, a: std.mem.Allocator, eff: *model.Request) void {
+    if (!app.settings.json_comments or eff.body.kind != .json) return;
+    eff.body.raw_text = json_comments.strip(a, eff.body.raw_text) catch eff.body.raw_text;
 }
 
 // The request's URL with its enabled params appended, nothing substituted.
@@ -376,6 +385,7 @@ pub fn start(app: *App) void {
     // one-shot POST and the subscription path, which share `built`).
     if (eff.protocol == .graphql) eff.graphql.query = resolve_fragments(app, ra, rid, eff.graphql.query);
 
+    strip_json_notes(app, ra, &eff);
     const built = build.build(app.sys, ra, eff, send_map, file_prompt.gate(app)) catch |err| {
         rq.deinit();
         gpa.destroy(rq);
