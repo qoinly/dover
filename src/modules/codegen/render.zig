@@ -102,5 +102,21 @@ fn scalar(w: *std.Io.Writer, tag: []const u8, ctx: Ctx, cur: ?build.Header) !voi
     if (eq(u8, tag, "proto")) return w.writeAll(ctx.proto);
     if (eq(u8, tag, "name")) return w.writeAll(if (cur) |h| h.name else "");
     if (eq(u8, tag, "value")) return w.writeAll(if (cur) |h| h.value else "");
+    // The sh_ forms go inside '...' in a shell command, where only a ' needs care.
+    if (eq(u8, tag, "sh_url")) return sh_quoted(w, ctx.url);
+    if (eq(u8, tag, "sh_body")) return sh_quoted(w, ctx.body);
+    if (eq(u8, tag, "sh_name")) return sh_quoted(w, if (cur) |h| h.name else "");
+    if (eq(u8, tag, "sh_value")) return sh_quoted(w, if (cur) |h| h.value else "");
     // unknown tag: emit nothing
+}
+
+// A ' closes the quote, so it is written as '\'' (close, an escaped quote, open again).
+fn sh_quoted(w: *std.Io.Writer, s: []const u8) !void {
+    var rest = s;
+    while (std.mem.indexOfScalar(u8, rest, '\'')) |i| {
+        try w.writeAll(rest[0..i]);
+        try w.writeAll("'\\''");
+        rest = rest[i + 1 ..];
+    }
+    try w.writeAll(rest);
 }

@@ -196,3 +196,22 @@ test "websocket + sse snippets use the right client" {
     const sse_js = generate(a, .sse, .js_fetch, .{ .url = "https://host/events" });
     try testing.expect(std.mem.indexOf(u8, sse_js, "new EventSource('https://host/events')") != null);
 }
+
+test "curl snippet: values are quoted for a shell and the body is sent as written" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const code = generate(arena.allocator(), .http, .curl, .{
+        .method = "POST",
+        .url = "https://a.test/?q=1&b=o'k",
+        .headers = &.{.{ .name = "X-A", .value = "it's" }},
+        .body = "@x 'y'",
+        .has_body = true,
+    });
+    try testing.expectEqualStrings(
+        \\curl --request POST \
+        \\  --url 'https://a.test/?q=1&b=o'\''k' \
+        \\  --header 'X-A: it'\''s' \
+        \\  --data-raw '@x '\''y'\'''
+        \\
+    , code);
+}

@@ -413,4 +413,13 @@ test "paste_curl: Dover's own cURL snippet pastes back as the same request" {
         .url = "https://a.test/t/9",
         .body = .{ .kind = .raw, .raw_text = "plain text body" },
     });
+    // A ' in a value, and a body that starts with @ (which --data would read as a file).
+    try expect_round_trip(a, .{
+        .id = "",
+        .name = "",
+        .method = .POST,
+        .url = "https://a.test/q?name=o'neil&x=1",
+        .headers = &.{.{ .id = "h", .key = "X-Note", .value = "it's 'quoted'" }},
+        .body = .{ .kind = .raw, .raw_text = "@not-a-file, it's text" },
+    });
 }
