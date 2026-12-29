@@ -39,12 +39,17 @@ const OUT_LIMIT: std.Io.Limit = .limited(64 << 10);
 // <= 2). A repo found further up (a dotfiles $HOME, a repo containing the whole
 // disk) is incidental containment, not a sync setup, and must not flip the label.
 pub fn detect(sys: Sys, dir: []const u8) Method {
+    // No .git that near means local, whatever git would say, and starting git to hear it costs
+    // several milliseconds on the UI thread at every workspace switch.
+    if (!in_repo(sys, dir, PREFIX_MAX + 1)) return .local;
     const res = run(sys, dir, &.{ "git", "rev-parse", "--show-prefix" }) catch return .local;
     defer free(sys, res);
     if (!ok(res.term)) return .local;
     const prefix = std.mem.trim(u8, res.stdout, " \r\n");
-    return if (std.mem.count(u8, prefix, "/") <= 2) .git else .local;
+    return if (std.mem.count(u8, prefix, "/") <= PREFIX_MAX) .git else .local;
 }
+
+const PREFIX_MAX = 2;
 
 // Whether `dir` sits inside a larger repository rather than being one itself. Removing such a
 // folder from this device would become a deletion the next commit in that repo pushes.
@@ -1694,6 +1699,13 @@ test "detect: a plain directory is local, a git repo is git" {
     free(sys, init);
     try testing.expect(inited);
     try testing.expectEqual(Method.git, detect(sys, dir));
+
+    // Two folders down is still Dover's own repo; three is one it only happens to sit in.
+    var deep: [96]u8 = undefined;
+    const three = try std.fmt.bufPrint(&deep, "{s}/a/b/c", .{dir});
+    try std.Io.Dir.cwd().createDirPath(sys.io, three);
+    try testing.expectEqual(Method.local, detect(sys, three));
+    try testing.expectEqual(Method.git, detect(sys, std.fs.path.dirname(three).?));
 }
 
 test "init + sync round trips through a bare remote" {
