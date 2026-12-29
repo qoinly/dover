@@ -95,6 +95,7 @@ fn run_impl(sys: Sys, built: build.BuiltRequest, opts: http.Options, cancel: *co
     const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(io, .real).nanoseconds, std.time.ns_per_ms));
     var head_buf: std.Io.Writer.Allocating = .init(a);
     const hw = &head_buf.writer;
+    try http.check_head(built.headers, target);
     try hw.print("GET {s} HTTP/1.1\r\n", .{target.path});
     const default_port = (target.secure and target.port == 443) or (!target.secure and target.port == 80);
     if (default_port) try hw.print("Host: {s}\r\n", .{target.host}) else try hw.print("Host: {s}:{d}\r\n", .{ target.host, target.port });

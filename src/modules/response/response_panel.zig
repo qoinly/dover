@@ -623,7 +623,7 @@ fn error_view(f: *Frame, resp: *const model.ResponseRecord) *Node {
 }
 
 // A plain-language nudge for the common failures, keyed off the Zig error name. "" = no hint.
-fn error_hint(reason: []const u8) []const u8 {
+pub fn error_hint(reason: []const u8) []const u8 {
     const has = struct {
         fn f(hay: []const u8, needle: []const u8) bool {
             return std.mem.indexOf(u8, hay, needle) != null;

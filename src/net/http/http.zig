@@ -681,7 +681,7 @@ test "a header the request sets replaces Dover's default of that name, whatever 
 }
 
 // A CR or LF would end a head line early, and the rest would be read as lines of their own.
-fn check_head(headers: []const build.Header, target: Target) error{LineBreakInHead}!void {
+pub fn check_head(headers: []const build.Header, target: Target) error{LineBreakInHead}!void {
     if (breaks_line(target.path) or breaks_line(target.host)) return error.LineBreakInHead;
     for (headers) |h| if (breaks_line(h.name) or breaks_line(h.value)) return error.LineBreakInHead;
 }
