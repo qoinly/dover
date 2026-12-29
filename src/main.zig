@@ -61,8 +61,9 @@ fn on_panic(msg: []const u8, first_trace_addr: ?usize) noreturn {
 const SIDEBAR_MIN: f32 = 180;
 const SIDEBAR_MAX: f32 = 480;
 
-// The request-editor buffer pool (~200 KB of textarea state). An `undefined` module-level var
-// lands in `.bss`, so it costs runtime memory, not binary size. App borrows it by pointer.
+// The request-editor buffer pool: about 2 MB of textarea state, touched only as rows are used.
+// An `undefined` module-level var lands in `.bss`, so it costs runtime memory, not binary size.
+// App borrows it by pointer.
 pub var editor_pool: Editors = undefined;
 
 // Bundled fonts, embedded subsetted (Latin, Greek, Cyrillic, UI symbols; full sources in
