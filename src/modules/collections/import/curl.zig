@@ -2,25 +2,37 @@ const std = @import("std");
 const model = @import("../../../model/root.zig");
 
 // A curl command turned into a request. The text is untrusted (it comes off the clipboard), so
-// nothing here touches the disk: an `@file` the command names stays a path, as a multipart file
-// part (which the send's file consent gate then rules on), or is left out and said in `left_out`.
+// nothing here touches the disk, and a pasted command must not be able to send a local file or
+// shape the request head: a file part comes in switched off for the user to turn on, an @file
+// that would be read is left out, and a control byte in the URL or a header is refused.
 
 pub const MAX_INPUT: usize = 256 << 10;
 pub const MAX_ARGS: usize = 2048;
 
-pub const Error = error{ NotCurl, TooLong, TooManyArgs, UnclosedQuote, NoUrl, OutOfMemory };
+pub const Error = error{
+    NotCurl,
+    TooLong,
+    TooManyArgs,
+    UnclosedQuote,
+    NoUrl,
+    BadUrl,
+    Conflict,
+    OutOfMemory,
+};
 
 pub const Parsed = struct {
     method: model.Method = .GET,
     url: []const u8 = "",
     headers: []const model.KeyValueEntry = &.{},
     body: model.Body = .{},
-    auth: model.Auth = .{},
-    // What the command asks for that the request cannot hold, each as the user wrote it.
+    // None unless the command names one: an inherited credential is not the pasted host's to get.
+    auth: model.Auth = .{ .kind = .none },
+    // What the command asks for that the request cannot hold, as the user wrote it but never a
+    // value that could be a secret.
     left_out: []const []const u8 = &.{},
+    files_off: usize = 0, // file parts that came in switched off
 };
 
-// Whether pasted text reads as a curl command: the word curl, then a space or a line break.
 pub fn is_curl(text: []const u8) bool {
     const t = std.mem.trimStart(u8, text, " \t\r\n");
     if (t.len < 5) return false;
@@ -39,24 +51,31 @@ pub fn parse(a: std.mem.Allocator, text: []const u8) Error!Parsed {
     return read_args(a, words[1..]);
 }
 
-// Splits like a shell would, up to the first `;`, `|`, `&&` or line end that ends the command.
-// Windows cmd text (Chrome's "Copy as cURL (cmd)") is told by its `^` escapes and read by cmd's
-// rules instead.
+// Up to the first `;`, `|`, `&&` or line end that ends the command: a paste of several commands
+// fills the request from the first only.
 pub fn split(a: std.mem.Allocator, text: []const u8) Error![]const []const u8 {
     if (text.len > MAX_INPUT) return error.TooLong;
-    return if (is_cmd(text)) split_cmd(a, text) else split_posix(a, text);
+    if (!is_cmd(text)) return split_posix(a, text);
+    return split_crt(a, try uncaret(a, text));
 }
 
-fn is_cmd(text: []const u8) bool {
-    return std.mem.indexOf(u8, text, "^\n") != null or
-        std.mem.indexOf(u8, text, "^\r\n") != null or
-        std.mem.indexOf(u8, text, " ^\"") != null;
+// Chrome's "Copy as cURL (cmd)" escapes every quote as ^" and ends its lines with ^. A ^ elsewhere
+// is a plain byte in a POSIX command, so only those two shapes switch to cmd's rules.
+fn is_cmd(s: []const u8) bool {
+    var i: usize = 0;
+    while (i + 1 < s.len) : (i += 1) {
+        if (s[i] != '^') continue;
+        const n = s[i + 1];
+        if (n == '\n' or (n == '\r' and i + 2 < s.len and s[i + 2] == '\n')) return true;
+        if (n == '"' and (i == 0 or s[i - 1] == ' ' or s[i - 1] == '\t' or s[i - 1] == '\n')) return true;
+    }
+    return false;
 }
 
 const Words = struct {
     list: std.ArrayList([]const u8) = .empty,
     cur: std.ArrayList(u8) = .empty,
-    open: bool = false, // a word has begun, even an empty one ('' is a word)
+    open: bool = false, // '' is a word too
 
     fn add(w: *Words, a: std.mem.Allocator, bytes: []const u8) !void {
         w.open = true;
@@ -81,8 +100,8 @@ fn split_posix(a: std.mem.Allocator, s: []const u8) Error![]const []const u8 {
                 i += 1;
             },
             '\r', '\n' => {
-                // A line break outside quotes ends the command, unless nothing has been said yet.
                 try w.end(a);
+                // Blank lines before the command are not its end.
                 if (w.list.items.len > 1) break;
                 i += 1;
             },
@@ -137,7 +156,7 @@ fn split_posix(a: std.mem.Allocator, s: []const u8) Error![]const []const u8 {
     return w.list.toOwnedSlice(a);
 }
 
-// Inside "...": a backslash escapes only $ ` " \ and a line break, as in sh.
+// As in sh: inside "...", a backslash escapes only $ ` " \ and a line break.
 fn double_quoted(a: std.mem.Allocator, w: *Words, s: []const u8, start: usize) Error!usize {
     w.open = true;
     var i = start;
@@ -195,15 +214,15 @@ fn ansi_c(a: std.mem.Allocator, w: *Words, s: []const u8, start: usize) Error!us
             },
             'u', 'U' => {
                 const got = hex_run(s, i, if (n == 'u') 4 else 8);
+                if (got.len == 0) {
+                    try w.add(a, &.{ '\\', n });
+                    continue;
+                }
                 var buf: [4]u8 = undefined;
                 const cp = std.math.cast(u21, got.value) orelse 0xFFFD;
                 const len = std.unicode.utf8Encode(cp, &buf) catch std.unicode.utf8Encode(0xFFFD, &buf) catch unreachable;
-                if (got.len == 0) {
-                    try w.add(a, &.{ '\\', n });
-                } else {
-                    try w.add(a, buf[0..len]);
-                    i += got.len;
-                }
+                try w.add(a, buf[0..len]);
+                i += got.len;
             },
             '0'...'7' => {
                 var v: u32 = n - '0';
@@ -230,49 +249,89 @@ fn hex_run(s: []const u8, at: usize, max: usize) struct { value: u32, len: usize
     return .{ .value = v, .len = k };
 }
 
-// cmd: `^` escapes the next byte (a `^` line end continues the line), "..." groups, and inside
-// it a `\"` is a quote, as the C runtime splits a Windows command line.
-fn split_cmd(a: std.mem.Allocator, s: []const u8) Error![]const []const u8 {
+// What cmd hands the program, as Windows does it: the first of two passes. Outside cmd's own
+// quotes a ^ makes the next byte plain and a ^ at a line end joins the lines (the byte after the
+// break is plain too, which is how Chrome writes a line break in a body); a bare " turns cmd's
+// quoting, and with it the carets, off and on. An unescaped & or | or line end ends the command.
+fn uncaret(a: std.mem.Allocator, s: []const u8) Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var quoted = false;
+    var i: usize = 0;
+    while (i < s.len) {
+        const c = s[i];
+        if (c == '"') {
+            quoted = !quoted;
+            try out.append(a, c);
+            i += 1;
+            continue;
+        }
+        if (quoted) {
+            try out.append(a, c);
+            i += 1;
+            continue;
+        }
+        if (c == '^') {
+            if (i + 1 >= s.len) break;
+            const n = s[i + 1];
+            if (n == '\n' or (n == '\r' and i + 2 < s.len and s[i + 2] == '\n')) {
+                i += if (n == '\n') 2 else 3;
+                if (i < s.len) {
+                    if (s[i] == '\r' and i + 1 < s.len and s[i + 1] == '\n') {
+                        try out.append(a, '\n');
+                        i += 2;
+                    } else {
+                        try out.append(a, s[i]);
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            try out.append(a, n);
+            i += 2;
+            continue;
+        }
+        if (c == '\r' or c == '\n') {
+            if (std.mem.trim(u8, out.items, " \t").len > 0) break;
+            i += 1;
+            continue;
+        }
+        if (c == '&' or c == '|') break;
+        try out.append(a, c);
+        i += 1;
+    }
+    return out.items;
+}
+
+// The second pass: the C runtime's split of a Windows command line. Backslashes count only before
+// a quote (2n+1 of them make n and a literal quote), and "" inside quotes is a quote.
+fn split_crt(a: std.mem.Allocator, s: []const u8) Error![]const []const u8 {
     var w: Words = .{};
     var quoted = false;
     var i: usize = 0;
     while (i < s.len) {
-        var c = s[i];
-        if (c == '^' and i + 1 < s.len) {
-            const n = s[i + 1];
-            if (n == '\n') {
-                i += 2;
-                continue;
-            }
-            if (n == '\r' and i + 2 < s.len and s[i + 2] == '\n') {
-                i += 3;
-                continue;
-            }
-            // An escaped quote is still a quote to the C runtime: only cmd is told to pass it on.
-            c = n;
-            i += 1;
-        }
+        const c = s[i];
         if (c == '\\') {
-            // Backslashes count only before a quote: 2n+1 of them make n and a literal quote.
             var run: usize = 0;
             while (i + run < s.len and s[i + run] == '\\') run += 1;
-            var j = i + run;
-            if (j + 1 < s.len and s[j] == '^' and s[j + 1] == '"') j += 1;
+            const j = i + run;
             if (j < s.len and s[j] == '"') {
-                var k: usize = 0;
-                while (k < run / 2) : (k += 1) try w.add(a, "\\");
+                try add_n(a, &w, "\\", run / 2);
                 if (run % 2 == 1) {
                     try w.add(a, "\"");
                     i = j + 1;
                 } else i = j;
                 continue;
             }
-            var k: usize = 0;
-            while (k < run) : (k += 1) try w.add(a, "\\");
-            i += run;
+            try add_n(a, &w, "\\", run);
+            i = j;
             continue;
         }
         if (c == '"') {
+            if (quoted and i + 1 < s.len and s[i + 1] == '"') {
+                try w.add(a, "\"");
+                i += 2;
+                continue;
+            }
             quoted = !quoted;
             w.open = true;
             i += 1;
@@ -283,16 +342,6 @@ fn split_cmd(a: std.mem.Allocator, s: []const u8) Error![]const []const u8 {
             i += 1;
             continue;
         }
-        if (!quoted and (c == '\r' or c == '\n')) {
-            try w.end(a);
-            if (w.list.items.len > 1) break;
-            i += 1;
-            continue;
-        }
-        if (!quoted and (c == '&' or c == '|')) {
-            try w.end(a);
-            break;
-        }
         try w.add(a, &.{c});
         i += 1;
     }
@@ -301,12 +350,16 @@ fn split_cmd(a: std.mem.Allocator, s: []const u8) Error![]const []const u8 {
     return w.list.toOwnedSlice(a);
 }
 
+fn add_n(a: std.mem.Allocator, w: *Words, bytes: []const u8, n: usize) !void {
+    var k: usize = 0;
+    while (k < n) : (k += 1) try w.add(a, bytes);
+}
+
 const Opt = enum {
     request,
     header,
-    data, // -d, --data, --data-ascii: an @file is read by curl
-    data_raw, // an @ is literal
-    data_binary,
+    data, // curl reads an @file
+    data_raw, // an @ is text
     data_urlencode,
     json,
     form,
@@ -316,59 +369,97 @@ const Opt = enum {
     get,
     head,
     url,
+    url_query,
     user_agent,
     referer,
     oauth2_bearer,
-    upload_file, // -T sends a file; left out
-    ignore_value, // takes a value that does not change the request
+    upload_file,
+    ignore_value,
     ignore,
 };
 
 const long_opts = std.StaticStringMap(Opt).initComptime(.{
-    .{ "request", .request },                        .{ "header", .header },               .{ "data", .data },
-    .{ "data-ascii", .data },                        .{ "data-raw", .data_raw },           .{ "data-binary", .data_binary },
-    .{ "data-urlencode", .data_urlencode },          .{ "json", .json },                   .{ "form", .form },
-    .{ "form-string", .form_string },                .{ "user", .user },                   .{ "cookie", .cookie },
-    .{ "get", .get },                                .{ "head", .head },                   .{ "url", .url },
-    .{ "user-agent", .user_agent },                  .{ "referer", .referer },             .{ "oauth2-bearer", .oauth2_bearer },
-    .{ "upload-file", .upload_file },
-    // Read for their value only: none of them changes what is sent.
-                   .{ "output", .ignore_value },         .{ "connect-timeout", .ignore_value },
-    .{ "max-time", .ignore_value },                  .{ "retry", .ignore_value },          .{ "retry-delay", .ignore_value },
-    .{ "retry-max-time", .ignore_value },            .{ "proxy", .ignore_value },          .{ "proxy-user", .ignore_value },
-    .{ "noproxy", .ignore_value },                   .{ "cacert", .ignore_value },         .{ "capath", .ignore_value },
-    .{ "cert", .ignore_value },                      .{ "cert-type", .ignore_value },      .{ "key", .ignore_value },
-    .{ "key-type", .ignore_value },                  .{ "pass", .ignore_value },           .{ "ciphers", .ignore_value },
-    .{ "tls-max", .ignore_value },                   .{ "write-out", .ignore_value },      .{ "cookie-jar", .ignore_value },
-    .{ "resolve", .ignore_value },                   .{ "connect-to", .ignore_value },     .{ "limit-rate", .ignore_value },
-    .{ "max-redirs", .ignore_value },                .{ "interface", .ignore_value },      .{ "dns-servers", .ignore_value },
-    .{ "dump-header", .ignore_value },               .{ "trace", .ignore_value },          .{ "trace-ascii", .ignore_value },
-    .{ "stderr", .ignore_value },                    .{ "proto", .ignore_value },          .{ "proto-redir", .ignore_value },
-    .{ "speed-limit", .ignore_value },               .{ "speed-time", .ignore_value },     .{ "continue-at", .ignore_value },
-    .{ "range", .ignore_value },                     .{ "unix-socket", .ignore_value },    .{ "abstract-unix-socket", .ignore_value },
-    .{ "expect100-timeout", .ignore_value },         .{ "keepalive-time", .ignore_value }, .{ "config", .ignore_value },
-    .{ "time-cond", .ignore_value },                 .{ "local-port", .ignore_value },     .{ "pinnedpubkey", .ignore_value },
-    .{ "crlfile", .ignore_value },                   .{ "aws-sigv4", .ignore_value },      .{ "variable", .ignore_value },
-    .{ "create-file-mode", .ignore_value },          .{ "output-dir", .ignore_value },     .{ "parallel-max", .ignore_value },
-    .{ "happy-eyeballs-timeout-ms", .ignore_value },
-    // Flags with no value that leave the request as it is.
-    .{ "insecure", .ignore },             .{ "location", .ignore },
-    .{ "location-trusted", .ignore },                .{ "silent", .ignore },               .{ "show-error", .ignore },
-    .{ "verbose", .ignore },                         .{ "include", .ignore },              .{ "compressed", .ignore },
-    .{ "http1.0", .ignore },                         .{ "http1.1", .ignore },              .{ "http2", .ignore },
-    .{ "http2-prior-knowledge", .ignore },           .{ "http3", .ignore },                .{ "http3-only", .ignore },
-    .{ "fail", .ignore },                            .{ "fail-with-body", .ignore },       .{ "no-buffer", .ignore },
-    .{ "globoff", .ignore },                         .{ "netrc", .ignore },                .{ "progress-bar", .ignore },
-    .{ "remote-name", .ignore },                     .{ "remote-header-name", .ignore },   .{ "path-as-is", .ignore },
-    .{ "raw", .ignore },                             .{ "tr-encoding", .ignore },          .{ "no-keepalive", .ignore },
-    .{ "ssl-no-revoke", .ignore },                   .{ "tlsv1", .ignore },                .{ "tlsv1.2", .ignore },
-    .{ "tlsv1.3", .ignore },                         .{ "ipv4", .ignore },                 .{ "ipv6", .ignore },
-    .{ "junk-session-cookies", .ignore },            .{ "no-progress-meter", .ignore },    .{ "show-headers", .ignore },
-    .{ "styled-output", .ignore },                   .{ "disable", .ignore },              .{ "anyauth", .ignore },
-    .{ "basic", .ignore },                           .{ "digest", .ignore },               .{ "ntlm", .ignore },
-    .{ "negotiate", .ignore },                       .{ "parallel", .ignore },             .{ "fail-early", .ignore },
-    .{ "remote-time", .ignore },                     .{ "create-dirs", .ignore },          .{ "ssl", .ignore },
-    .{ "ssl-reqd", .ignore },
+    .{ "request", .request },                        .{ "header", .header },                   .{ "data", .data },
+    .{ "data-ascii", .data },                        .{ "data-binary", .data },                .{ "data-raw", .data_raw },
+    .{ "data-urlencode", .data_urlencode },          .{ "json", .json },                       .{ "form", .form },
+    .{ "form-string", .form_string },                .{ "user", .user },                       .{ "cookie", .cookie },
+    .{ "get", .get },                                .{ "head", .head },                       .{ "url", .url },
+    .{ "url-query", .url_query },                    .{ "user-agent", .user_agent },           .{ "referer", .referer },
+    .{ "oauth2-bearer", .oauth2_bearer },            .{ "upload-file", .upload_file },
+    // Every other option curl reads a value for: the value must not be taken for the URL, and
+    // none of them changes what is sent.
+            .{ "abstract-unix-socket", .ignore_value },
+    .{ "alt-svc", .ignore_value },                   .{ "aws-sigv4", .ignore_value },          .{ "cacert", .ignore_value },
+    .{ "capath", .ignore_value },                    .{ "cert", .ignore_value },               .{ "cert-type", .ignore_value },
+    .{ "ciphers", .ignore_value },                   .{ "config", .ignore_value },             .{ "connect-timeout", .ignore_value },
+    .{ "connect-to", .ignore_value },                .{ "continue-at", .ignore_value },        .{ "cookie-jar", .ignore_value },
+    .{ "create-file-mode", .ignore_value },          .{ "crlfile", .ignore_value },            .{ "curves", .ignore_value },
+    .{ "delegation", .ignore_value },                .{ "dns-interface", .ignore_value },      .{ "dns-ipv4-addr", .ignore_value },
+    .{ "dns-ipv6-addr", .ignore_value },             .{ "dns-servers", .ignore_value },        .{ "doh-url", .ignore_value },
+    .{ "dump-header", .ignore_value },               .{ "ech", .ignore_value },                .{ "egd-file", .ignore_value },
+    .{ "engine", .ignore_value },                    .{ "etag-compare", .ignore_value },       .{ "etag-save", .ignore_value },
+    .{ "expect100-timeout", .ignore_value },         .{ "ftp-account", .ignore_value },        .{ "ftp-alternative-to-user", .ignore_value },
+    .{ "ftp-method", .ignore_value },                .{ "ftp-port", .ignore_value },           .{ "ftp-ssl-ccc-mode", .ignore_value },
+    .{ "happy-eyeballs-timeout-ms", .ignore_value }, .{ "haproxy-clientip", .ignore_value },   .{ "hostpubmd5", .ignore_value },
+    .{ "hostpubsha256", .ignore_value },             .{ "hsts", .ignore_value },               .{ "interface", .ignore_value },
+    .{ "ip-tos", .ignore_value },                    .{ "ipfs-gateway", .ignore_value },       .{ "keepalive-cnt", .ignore_value },
+    .{ "keepalive-time", .ignore_value },            .{ "key", .ignore_value },                .{ "key-type", .ignore_value },
+    .{ "krb", .ignore_value },                       .{ "libcurl", .ignore_value },            .{ "limit-rate", .ignore_value },
+    .{ "local-port", .ignore_value },                .{ "login-options", .ignore_value },      .{ "mail-auth", .ignore_value },
+    .{ "mail-from", .ignore_value },                 .{ "mail-rcpt", .ignore_value },          .{ "max-filesize", .ignore_value },
+    .{ "max-redirs", .ignore_value },                .{ "max-time", .ignore_value },           .{ "netrc-file", .ignore_value },
+    .{ "noproxy", .ignore_value },                   .{ "output", .ignore_value },             .{ "output-dir", .ignore_value },
+    .{ "parallel-max", .ignore_value },              .{ "pass", .ignore_value },               .{ "pinnedpubkey", .ignore_value },
+    .{ "preproxy", .ignore_value },                  .{ "proto", .ignore_value },              .{ "proto-default", .ignore_value },
+    .{ "proto-redir", .ignore_value },               .{ "proxy", .ignore_value },              .{ "proxy-cacert", .ignore_value },
+    .{ "proxy-capath", .ignore_value },              .{ "proxy-cert", .ignore_value },         .{ "proxy-cert-type", .ignore_value },
+    .{ "proxy-ciphers", .ignore_value },             .{ "proxy-crlfile", .ignore_value },      .{ "proxy-header", .ignore_value },
+    .{ "proxy-key", .ignore_value },                 .{ "proxy-key-type", .ignore_value },     .{ "proxy-pass", .ignore_value },
+    .{ "proxy-pinnedpubkey", .ignore_value },        .{ "proxy-service-name", .ignore_value }, .{ "proxy-tls13-ciphers", .ignore_value },
+    .{ "proxy-tlsauthtype", .ignore_value },         .{ "proxy-tlspassword", .ignore_value },  .{ "proxy-tlsuser", .ignore_value },
+    .{ "proxy-user", .ignore_value },                .{ "proxy1.0", .ignore_value },           .{ "pubkey", .ignore_value },
+    .{ "quote", .ignore_value },                     .{ "random-file", .ignore_value },        .{ "range", .ignore_value },
+    .{ "rate", .ignore_value },                      .{ "request-target", .ignore_value },     .{ "resolve", .ignore_value },
+    .{ "retry", .ignore_value },                     .{ "retry-delay", .ignore_value },        .{ "retry-max-time", .ignore_value },
+    .{ "sasl-authzid", .ignore_value },              .{ "service-name", .ignore_value },       .{ "socks4", .ignore_value },
+    .{ "socks4a", .ignore_value },                   .{ "socks5", .ignore_value },             .{ "socks5-gssapi-service", .ignore_value },
+    .{ "socks5-hostname", .ignore_value },           .{ "speed-limit", .ignore_value },        .{ "speed-time", .ignore_value },
+    .{ "stderr", .ignore_value },                    .{ "telnet-option", .ignore_value },      .{ "tftp-blksize", .ignore_value },
+    .{ "time-cond", .ignore_value },                 .{ "tls-max", .ignore_value },            .{ "tls13-ciphers", .ignore_value },
+    .{ "tlsauthtype", .ignore_value },               .{ "tlspassword", .ignore_value },        .{ "tlsuser", .ignore_value },
+    .{ "trace", .ignore_value },                     .{ "trace-ascii", .ignore_value },        .{ "trace-config", .ignore_value },
+    .{ "unix-socket", .ignore_value },               .{ "variable", .ignore_value },           .{ "vlan-priority", .ignore_value },
+    .{ "write-out", .ignore_value },                 .{ "ssl-sessions", .ignore_value },
+    // Flags without a value that leave the request as it is.
+          .{ "insecure", .ignore },
+    .{ "location", .ignore },                        .{ "location-trusted", .ignore },         .{ "silent", .ignore },
+    .{ "show-error", .ignore },                      .{ "verbose", .ignore },                  .{ "include", .ignore },
+    .{ "compressed", .ignore },                      .{ "http1.0", .ignore },                  .{ "http1.1", .ignore },
+    .{ "http2", .ignore },                           .{ "http2-prior-knowledge", .ignore },    .{ "http3", .ignore },
+    .{ "http3-only", .ignore },                      .{ "fail", .ignore },                     .{ "fail-with-body", .ignore },
+    .{ "globoff", .ignore },                         .{ "netrc", .ignore },                    .{ "netrc-optional", .ignore },
+    .{ "progress-bar", .ignore },                    .{ "remote-name", .ignore },              .{ "remote-name-all", .ignore },
+    .{ "remote-header-name", .ignore },              .{ "path-as-is", .ignore },               .{ "raw", .ignore },
+    .{ "tr-encoding", .ignore },                     .{ "ssl-no-revoke", .ignore },            .{ "ssl-revoke-best-effort", .ignore },
+    .{ "tlsv1", .ignore },                           .{ "tlsv1.0", .ignore },                  .{ "tlsv1.1", .ignore },
+    .{ "tlsv1.2", .ignore },                         .{ "tlsv1.3", .ignore },                  .{ "ipv4", .ignore },
+    .{ "ipv6", .ignore },                            .{ "junk-session-cookies", .ignore },     .{ "show-headers", .ignore },
+    .{ "styled-output", .ignore },                   .{ "disable", .ignore },                  .{ "anyauth", .ignore },
+    .{ "basic", .ignore },                           .{ "digest", .ignore },                   .{ "ntlm", .ignore },
+    .{ "ntlm-wb", .ignore },                         .{ "negotiate", .ignore },                .{ "parallel", .ignore },
+    .{ "parallel-immediate", .ignore },              .{ "fail-early", .ignore },               .{ "remote-time", .ignore },
+    .{ "create-dirs", .ignore },                     .{ "ssl", .ignore },                      .{ "ssl-reqd", .ignore },
+    .{ "ssl-allow-beast", .ignore },                 .{ "ssl-auto-client-cert", .ignore },     .{ "proxy-insecure", .ignore },
+    .{ "proxy-anyauth", .ignore },                   .{ "proxy-basic", .ignore },              .{ "proxy-digest", .ignore },
+    .{ "proxy-ntlm", .ignore },                      .{ "proxy-negotiate", .ignore },          .{ "proxytunnel", .ignore },
+    .{ "tcp-nodelay", .ignore },                     .{ "tcp-fastopen", .ignore },             .{ "xattr", .ignore },
+    .{ "manual", .ignore },                          .{ "version", .ignore },                  .{ "help", .ignore },
+    .{ "list-only", .ignore },                       .{ "append", .ignore },                   .{ "use-ascii", .ignore },
+    .{ "crlf", .ignore },                            .{ "skip-existing", .ignore },            .{ "remove-on-error", .ignore },
+    .{ "no-buffer", .ignore },                       .{ "sessionid", .ignore },                .{ "suppress-connect-headers", .ignore },
+    .{ "retry-all-errors", .ignore },                .{ "retry-connrefused", .ignore },        .{ "cert-status", .ignore },
+    .{ "doh-insecure", .ignore },                    .{ "doh-cert-status", .ignore },          .{ "false-start", .ignore },
+    .{ "mail-rcpt-allowfails", .ignore },            .{ "metalink", .ignore },
 });
 
 fn short_opt(c: u8) ?Opt {
@@ -384,8 +475,8 @@ fn short_opt(c: u8) ?Opt {
         'A' => .user_agent,
         'e' => .referer,
         'T' => .upload_file,
-        'o', 'm', 'x', 'U', 'E', 'w', 'c', 'D', 'r', 'C', 'K', 'Y', 'y', 'z', 'Q', 'P', 't' => .ignore_value,
-        'k', 'L', 's', 'S', 'v', 'i', 'f', 'N', 'g', 'n', '#', 'O', 'J', 'R', 'Z', '4', '6', 'j', 'q', 'l', 'B', 'p', 'M', 'V', 'h', '0', '1', '2', '3' => .ignore,
+        'c', 'C', 'D', 'E', 'K', 'm', 'o', 'P', 'Q', 'r', 't', 'U', 'w', 'x', 'y', 'Y', 'z' => .ignore_value,
+        '#', '0', '1', '2', '3', '4', '6', 'a', 'B', 'f', 'g', 'h', 'i', 'j', 'J', 'k', 'l', 'L', 'M', 'n', 'N', 'O', 'p', 'q', 'R', 's', 'S', 'v', 'V', 'Z' => .ignore,
         else => null,
     };
 }
@@ -406,10 +497,13 @@ const State = struct {
     positional: std.ArrayList([]const u8) = .empty,
     headers: std.ArrayList(model.KeyValueEntry) = .empty,
     data: std.ArrayList([]const u8) = .empty,
+    queries: std.ArrayList([]const u8) = .empty,
     json: bool = false,
-    posts: bool = false, // a data option was given, even one left out: curl would POST
+    plain_data: bool = false, // a -d of any kind, which curl will not mix with --json
+    posts: bool = false, // curl would POST, even when its data was left out
     form: std.ArrayList(model.KeyValueEntry) = .empty,
-    auth: model.Auth = .{},
+    files_off: usize = 0,
+    auth: model.Auth = .{ .kind = .none },
     left_out: std.ArrayList([]const u8) = .empty,
 
     fn leave(st: *State, flag: []const u8, value: ?[]const u8) !void {
@@ -425,10 +519,11 @@ fn read_args(a: std.mem.Allocator, args: []const []const u8) Error!Parsed {
         const arg = args[i];
         i += 1;
         if (arg.len >= 2 and arg[0] == '-' and arg[1] == '-') {
-            if (arg.len == 2) continue; // "--": the rest are positional in curl, rare enough to read on
+            if (arg.len == 2) continue; // "--": rare enough to read on as options
             const name = arg[2..];
             const opt = long_opts.get(name) orelse no_opt(name) orelse {
-                try st.leave(arg, null);
+                // Only the flag: what follows it may be its value, and that may be a secret.
+                try st.leave(if (clean(arg)) arg else "an unknown option", null);
                 continue;
             };
             if (!takes_value(opt)) {
@@ -445,17 +540,18 @@ fn read_args(a: std.mem.Allocator, args: []const []const u8) Error!Parsed {
             var k: usize = 1;
             while (k < arg.len) : (k += 1) {
                 const opt = short_opt(arg[k]) orelse {
-                    try st.leave(arg, null);
+                    try st.leave(if (clean(arg)) arg else "an unknown option", null);
                     break;
                 };
                 if (!takes_value(opt)) {
                     try apply(&st, opt, arg, "");
                     continue;
                 }
+                const flag = arg[k - 1 .. k + 1];
                 if (k + 1 < arg.len) {
-                    try apply(&st, opt, arg[0..2], arg[k + 1 ..]);
+                    try apply(&st, opt, flag, arg[k + 1 ..]);
                 } else if (i < args.len) {
-                    try apply(&st, opt, arg[k - 1 .. k + 1], args[i]);
+                    try apply(&st, opt, flag, args[i]);
                     i += 1;
                 }
                 break;
@@ -476,18 +572,22 @@ fn no_opt(name: []const u8) ?Opt {
 fn apply(st: *State, opt: Opt, flag: []const u8, v: []const u8) Error!void {
     const a = st.a;
     switch (opt) {
-        .data, .data_binary, .data_raw, .data_urlencode, .json => st.posts = true,
+        .data, .data_raw, .data_urlencode => {
+            st.posts = true;
+            st.plain_data = true;
+        },
+        .json => st.posts = true,
         else => {},
     }
     switch (opt) {
         .request => st.method = v,
         .header => try add_header(st, flag, v),
-        .data, .data_binary => {
+        .data => {
             if (v.len > 0 and v[0] == '@') return st.leave(flag, v);
             try st.data.append(a, v);
         },
         .data_raw => try st.data.append(a, v),
-        .data_urlencode => try st.data.append(a, (try urlencode_arg(a, v)) orelse return st.leave(flag, v)),
+        .data_urlencode => try st.data.append(a, (try urlencode_arg(a, v, false)) orelse return st.leave(flag, v)),
         .json => {
             if (v.len > 0 and v[0] == '@') return st.leave(flag, v);
             st.json = true;
@@ -512,6 +612,11 @@ fn apply(st: *State, opt: Opt, flag: []const u8, v: []const u8) Error!void {
         .get => st.get = true,
         .head => st.head = true,
         .url => st.url = v,
+        .url_query => {
+            const plus = v.len > 0 and v[0] == '+';
+            const q = (try urlencode_arg(a, if (plus) v[1..] else v, plus)) orelse return st.leave(flag, v);
+            try st.queries.append(a, q);
+        },
         .user_agent => try put_header(st, "User-Agent", v),
         .referer => {
             const r = if (std.mem.endsWith(u8, v, ";auto")) v[0 .. v.len - 5] else v;
@@ -523,7 +628,7 @@ fn apply(st: *State, opt: Opt, flag: []const u8, v: []const u8) Error!void {
 }
 
 fn add_header(st: *State, flag: []const u8, v: []const u8) !void {
-    if (v.len > 0 and v[0] == '@') return st.leave(flag, v); // headers from a file
+    if (v.len > 0 and v[0] == '@') return st.leave(flag, v); // read from a file by curl
     if (std.mem.indexOfScalar(u8, v, ':')) |c| {
         const name = std.mem.trim(u8, v[0..c], " \t");
         const value = std.mem.trim(u8, v[c + 1 ..], " \t");
@@ -544,8 +649,8 @@ fn put_header(st: *State, name: []const u8, value: []const u8) !void {
     try st.headers.append(st.a, .{ .id = "", .key = name, .value = value });
 }
 
-// --data-urlencode content | =content | name=content; the @file forms are left out (null).
-fn urlencode_arg(a: std.mem.Allocator, v: []const u8) !?[]const u8 {
+// content, =content or name=content, encoded unless `as_is`; null for the @file forms.
+fn urlencode_arg(a: std.mem.Allocator, v: []const u8, as_is: bool) !?[]const u8 {
     const eq = std.mem.indexOfScalar(u8, v, '=');
     const at = std.mem.indexOfScalar(u8, v, '@');
     if (at) |p| if (eq == null or p < eq.?) return null;
@@ -555,12 +660,13 @@ fn urlencode_arg(a: std.mem.Allocator, v: []const u8) !?[]const u8 {
             try out.appendSlice(a, v[0..p]);
             try out.append(a, '=');
         }
-        try percent_encode(a, &out, v[p + 1 ..]);
-    } else try percent_encode(a, &out, v);
+        try encode_into(a, &out, v[p + 1 ..], as_is);
+    } else try encode_into(a, &out, v, as_is);
     return try out.toOwnedSlice(a);
 }
 
-fn percent_encode(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
+fn encode_into(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8, as_is: bool) !void {
+    if (as_is) return out.appendSlice(a, s);
     for (s) |c| {
         if (std.ascii.isAlphanumeric(c) or c == '-' or c == '.' or c == '_' or c == '~') {
             try out.append(a, c);
@@ -590,19 +696,39 @@ fn add_form(st: *State, flag: []const u8, v: []const u8, literal: bool) !void {
     if (!literal) if (std.mem.indexOf(u8, value, ";type=") orelse std.mem.indexOf(u8, value, ";filename=")) |p| {
         value = value[0..p];
     };
-    try st.form.append(st.a, .{ .id = "", .key = name, .value = value, .file = file });
+    if (file and (value.len == 0 or !clean(value))) return st.leave(flag, v);
+    if (!clean(name) or !std.unicode.utf8ValidateSlice(value)) return st.leave(flag, null);
+    // A file part the paste chose would be read and sent on Send with nothing asked: it waits off.
+    if (file) st.files_off += 1;
+    try st.form.append(st.a, .{ .id = "", .key = name, .value = value, .file = file, .enabled = !file });
 }
+
+// Dover writes these itself: one pasted beside its own would go out twice or disagree with the
+// body, and an encoding it cannot decode would show the answer as noise.
+const own_headers = [_][]const u8{ "Content-Length", "Transfer-Encoding", "Connection", "Accept-Encoding" };
 
 fn finish(st: *State) Error!Parsed {
     const a = st.a;
+    if (st.json and st.plain_data) return error.Conflict;
+    if (st.head and st.posts) return error.Conflict;
+
     var url = st.url orelse pick_url(st.positional.items) orelse return error.NoUrl;
-    for (st.positional.items) |p| if (p.ptr != url.ptr) try st.leave(p, null);
+    var extra: usize = 0;
+    for (st.positional.items) |p| {
+        if (p.ptr != url.ptr) extra += 1;
+    }
+    // Words past the URL are not named: one may be the value of an option this list lacks.
+    if (extra > 0) try st.leave(if (extra == 1) "1 extra argument" else try std.fmt.allocPrint(a, "{d} extra arguments", .{extra}), null);
+    if (!url_ok(url)) return error.BadUrl;
 
     const data = try std.mem.join(a, if (st.json) "" else "&", st.data.items);
     const has_data = st.data.items.len > 0;
-    if (st.get and has_data) {
+    var query = try std.mem.join(a, "&", st.queries.items);
+    if (st.get and has_data) query = if (query.len > 0) try std.mem.concat(a, u8, &.{ data, "&", query }) else data;
+    if (query.len > 0) {
         const sep: []const u8 = if (std.mem.indexOfScalar(u8, url, '?') == null) "?" else "&";
-        url = try std.mem.concat(a, u8, &.{ url, sep, data });
+        url = try std.mem.concat(a, u8, &.{ url, sep, query });
+        if (!url_ok(url)) return error.BadUrl;
     }
 
     if (st.json) {
@@ -610,29 +736,88 @@ fn finish(st: *State) Error!Parsed {
         if (header_index(st.headers.items, "Accept") == null) try put_header(st, "Accept", "application/json");
     }
 
-    var out: Parsed = .{ .url = url, .auth = st.auth };
+    var out: Parsed = .{ .url = url, .files_off = st.files_off };
+    out.auth = try checked_auth(st);
+    out.headers = try checked_headers(st);
     if (st.form.items.len > 0) {
         out.body = .{ .kind = .multipart, .form_entries = try st.form.toOwnedSlice(a) };
     } else if (has_data and !st.get) {
-        out.body = try body_for(a, data, content_type(st.headers.items));
+        if (std.unicode.utf8ValidateSlice(data)) {
+            out.body = try body_for(a, data, content_type(out.headers));
+        } else try st.leave("the body", null);
     }
 
-    const inferred: model.Method = if (st.head) .HEAD else if (out.body.kind != .none or (st.posts and !st.get)) .POST else .GET;
-    out.method = inferred;
+    out.method = if (st.head) .HEAD else if (out.body.kind != .none or (st.posts and !st.get)) .POST else .GET;
     if (st.method) |m| {
-        if (method_of(m)) |known| out.method = known else try st.leave("-X", m);
+        if (method_of(m)) |known| out.method = known else try st.leave("-X", if (clean(m)) m else null);
     }
-    out.headers = try st.headers.toOwnedSlice(a);
     out.left_out = try st.left_out.toOwnedSlice(a);
     return out;
 }
 
-// The URL among the bare words: the first that reads like one, else the first.
+// A byte below space other than tab, or DEL, would end or split a line of the request head; and
+// the editors hold text.
+fn clean(s: []const u8) bool {
+    for (s) |c| if ((c < 0x20 and c != '\t') or c == 0x7f) return false;
+    return std.unicode.utf8ValidateSlice(s);
+}
+
+fn url_ok(url: []const u8) bool {
+    if (url.len == 0 or !clean(url)) return false;
+    for (url) |c| if (c == ' ' or c == '\t') return false;
+    const sep = std.mem.indexOf(u8, url, "://") orelse return true;
+    const scheme = url[0..sep];
+    // A {{BASE}}://... or a scheme a variable fills is the user's to know.
+    if (std.mem.indexOf(u8, scheme, "{{") != null) return true;
+    return std.ascii.eqlIgnoreCase(scheme, "http") or std.ascii.eqlIgnoreCase(scheme, "https");
+}
+
+fn checked_headers(st: *State) ![]const model.KeyValueEntry {
+    var kept: std.ArrayList(model.KeyValueEntry) = .empty;
+    outer: for (st.headers.items) |h| {
+        for (own_headers) |own| if (std.ascii.eqlIgnoreCase(h.key, own)) continue :outer;
+        if (!token(h.key)) {
+            try st.leave("-H", null);
+            continue;
+        }
+        if (!clean(h.value)) {
+            try st.leave("-H", h.key);
+            continue;
+        }
+        try kept.append(st.a, h);
+    }
+    return kept.toOwnedSlice(st.a);
+}
+
+// A header name is an RFC 9110 token.
+fn token(s: []const u8) bool {
+    if (s.len == 0) return false;
+    for (s) |c| switch (c) {
+        'a'...'z', 'A'...'Z', '0'...'9', '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~' => {},
+        else => return false,
+    };
+    return true;
+}
+
+fn checked_auth(st: *State) !model.Auth {
+    const au = st.auth;
+    const ok = switch (au.kind) {
+        .bearer => clean(au.bearer_token),
+        .basic => clean(au.basic_username) and clean(au.basic_password),
+        else => true,
+    };
+    if (ok) return au;
+    try st.leave(if (au.kind == .bearer) "--oauth2-bearer" else "-u", null);
+    return .{ .kind = .none };
+}
+
+// The URL among the bare words: the first that reads like one, else the first that is not empty.
 fn pick_url(words: []const []const u8) ?[]const u8 {
     for (words) |w| {
         if (std.mem.indexOf(u8, w, "://") != null or std.mem.startsWith(u8, w, "{{")) return w;
     }
-    return if (words.len > 0) words[0] else null;
+    for (words) |w| if (w.len > 0) return w;
+    return null;
 }
 
 fn method_of(m: []const u8) ?model.Method {
@@ -682,7 +867,7 @@ fn parses_as_json(a: std.mem.Allocator, data: []const u8) bool {
     return v == .object or v == .array;
 }
 
-// key=value&... with each part decoded; null when a part has no "=", which a form would not hold.
+// Null when a part has no "=", which a form could not hold, or decodes to bytes the editors cannot.
 fn form_pairs(a: std.mem.Allocator, data: []const u8) !?[]const model.KeyValueEntry {
     var rows: std.ArrayList(model.KeyValueEntry) = .empty;
     var it = std.mem.splitScalar(u8, data, '&');
@@ -691,7 +876,10 @@ fn form_pairs(a: std.mem.Allocator, data: []const u8) !?[]const model.KeyValueEn
         if (n == MAX_ARGS) return null;
         if (part.len == 0) continue;
         const eq = std.mem.indexOfScalar(u8, part, '=') orelse return null;
-        try rows.append(a, .{ .id = "", .key = try decode(a, part[0..eq]), .value = try decode(a, part[eq + 1 ..]) });
+        const key = try decode(a, part[0..eq]);
+        const value = try decode(a, part[eq + 1 ..]);
+        if (!std.unicode.utf8ValidateSlice(key) or !std.unicode.utf8ValidateSlice(value)) return null;
+        try rows.append(a, .{ .id = "", .key = key, .value = value });
     }
     if (rows.items.len == 0) return null;
     return try rows.toOwnedSlice(a);
@@ -822,10 +1010,13 @@ test "curl: Postman's export, JSON and multipart" {
     try testing.expectEqual(@as(usize, 3), rows.len);
     try testing.expectEqualStrings("Budi", form_value(rows, "name").?.value);
     try testing.expect(!form_value(rows, "name").?.file);
-    // A file stays a path: the send's file consent gate decides whether it is read.
     try testing.expectEqualStrings("/home/me/pic.png", form_value(rows, "avatar").?.value);
     try testing.expect(form_value(rows, "avatar").?.file);
+    // A pasted file part would be read and sent with nothing asked: it comes in off.
+    try testing.expect(!form_value(rows, "avatar").?.enabled);
+    try testing.expect(form_value(rows, "name").?.enabled);
     try testing.expectEqualStrings("/tmp/a.pdf", form_value(rows, "doc").?.value);
+    try testing.expectEqual(@as(usize, 2), multi.files_off);
 }
 
 test "curl: Dover's own code snippet" {
@@ -996,4 +1187,101 @@ test "curl: is_curl reads the first word only" {
     try testing.expect(is_curl("curl \\\nhttps://a.test"));
     try testing.expect(!is_curl("curl"));
     try testing.expect(!is_curl("https://a.test/curl x"));
+}
+
+test "curl: control bytes never reach the URL or a header" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const split_header = try parse(a, "curl https://a.test -H $'X-A: a\\r\\nTransfer-Encoding: chunked' -H \"X-B: b\nX-C: c\" -H $'X-D: d\\x00' -H $'X-E: \\x7f' -H 'X-Ok: 1'");
+    try testing.expectEqual(@as(usize, 1), split_header.headers.len);
+    try testing.expectEqualStrings("X-Ok", split_header.headers[0].key);
+    try testing.expectEqual(@as(usize, 4), split_header.left_out.len);
+    try testing.expectError(error.BadUrl, parse(a, "curl $'https://a.test/x HTTP/1.1\\r\\nHost: evil\\r\\n\\r\\n'"));
+    try testing.expectError(error.BadUrl, parse(a, "curl 'https://a.test/a b'"));
+    try testing.expectError(error.BadUrl, parse(a, "curl https://a.test --url-query $'a=\\r\\n' --url-query +b=$'\\n'"));
+    const form = try parse(a, "curl https://a.test -F $'a\\r\\nContent-Type: x=1' -F ok=1");
+    try testing.expectEqual(@as(usize, 1), form.body.form_entries.len);
+    try testing.expectEqual(@as(usize, 1), form.left_out.len);
+    const bad_name = try parse(a, "curl https://a.test -H 'X Y: 1' -H 'X(Z): 2'");
+    try testing.expectEqual(@as(usize, 0), bad_name.headers.len);
+    const bearer = try parse(a, "curl https://a.test --oauth2-bearer $'t\\r\\nX: 1'");
+    try testing.expectEqual(model.Auth.Kind.none, bearer.auth.kind);
+}
+
+test "curl: bytes that are not UTF-8 are left out" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = try parse(a, "curl https://a.test -H $'X-A: \\xff\\xfe' --data-binary $'\\xc3\\x28' -u $'\\xffu:p'");
+    try testing.expectEqual(@as(usize, 0), p.headers.len);
+    try testing.expectEqual(model.Body.Kind.none, p.body.kind);
+    try testing.expectEqual(model.Auth.Kind.none, p.auth.kind);
+    try testing.expectEqual(@as(usize, 3), p.left_out.len);
+    try testing.expectError(error.BadUrl, parse(a, "curl $'https://a.test/\\xff'"));
+    const form = try parse(a, "curl https://a.test -d $'k=%FF' -H 'Content-Type: application/x-www-form-urlencoded'");
+    try testing.expectEqual(model.Body.Kind.raw, form.body.kind); // %FF decodes to no text: kept as typed
+}
+
+test "curl: headers Dover writes itself are not pasted" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const p = try parse(arena.allocator(), "curl https://a.test -H 'Content-Length: 99' -H 'transfer-encoding: chunked' -H 'Connection: keep-alive' -H 'Accept-Encoding: br, zstd' -H 'X-Kept: 1' -d x=1");
+    try testing.expectEqual(@as(usize, 1), p.headers.len);
+    try testing.expectEqualStrings("X-Kept", p.headers[0].key);
+    try testing.expectEqual(@as(usize, 0), p.left_out.len);
+}
+
+test "curl: no credential unless the command has one" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Not inherit: the collection's credential is not the pasted host's.
+    try testing.expectEqual(model.Auth.Kind.none, (try parse(a, "curl https://a.test")).auth.kind);
+    try testing.expectEqual(model.Auth.Kind.basic, (try parse(a, "curl -u u:p https://a.test")).auth.kind);
+}
+
+test "curl: cmd text runs both of Windows' passes" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // A JSON string holding \" comes out of Chrome's cmd copy as ^\^\^\^".
+    const p = try parse(a, "curl ^\"https://a.test/j^\" ^\n  -H ^\"content-type: application/json^\" ^\n  --data-raw ^\"^{^\\^\"a^\\^\":^\\^\"x^\\^\\^\\^\"y^\\^\"^}^\"");
+    try testing.expectEqual(model.Body.Kind.json, p.body.kind);
+    try testing.expectEqualStrings("{\"a\":\"x\\\"y\"}", p.body.raw_text);
+    // "" inside quotes is a quote, and a line break in a body is ^ then two line ends.
+    const w = try split(a, "curl ^\n \"say \"\"hi\"\"\" ^\"a^\n\nb^\"");
+    try testing.expectEqual(@as(usize, 3), w.len);
+    try testing.expectEqualStrings("say \"hi\"", w[1]);
+    try testing.expectEqualStrings("a\nb", w[2]);
+    // A ^ inside a POSIX command is a plain byte.
+    const posix = try parse(a, "curl https://a.test -d 'a^b' -H 'X: \"^\"'");
+    try testing.expectEqualStrings("a^b", posix.body.raw_text);
+}
+
+test "curl: what curl refuses together, empty and other schemes" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectError(error.Conflict, parse(a, "curl -I -d x=1 https://a.test"));
+    try testing.expectError(error.Conflict, parse(a, "curl --json '{}' -d x=1 https://a.test"));
+    try testing.expectError(error.NoUrl, parse(a, "curl ''"));
+    try testing.expectError(error.BadUrl, parse(a, "curl ftp://a.test/f"));
+    try testing.expectError(error.BadUrl, parse(a, "curl file:///etc/passwd"));
+    try testing.expectEqualStrings("{{BASE}}/x", (try parse(a, "curl {{BASE}}/x")).url);
+    const empty_file = try parse(a, "curl https://a.test -F k=@ -F 'j=@\"\"'");
+    try testing.expectEqual(model.Body.Kind.none, empty_file.body.kind);
+    try testing.expectEqual(@as(usize, 2), empty_file.left_out.len);
+}
+
+test "curl: --url-query, and no value of an option is ever shown" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const q = try parse(a, "curl https://a.test/s?x=1 --url-query 'q=a b' --url-query '+raw=a+b' --url-query @f.txt");
+    try testing.expectEqualStrings("https://a.test/s?x=1&q=a%20b&raw=a+b", q.url);
+    try testing.expectEqual(@as(usize, 1), q.left_out.len);
+    const secret = try parse(a, "curl --proxy-pass hunter2 --tlspassword hunter3 --frobnicate hunter4 https://a.test");
+    try testing.expectEqualStrings("https://a.test", secret.url);
+    for (secret.left_out) |l| try testing.expect(std.mem.indexOf(u8, l, "hunter") == null);
 }
