@@ -447,7 +447,6 @@ fn seed_from(self: *Editors, req: *const model.Request) void {
     self.basic_pass_len = req.auth.basic_password.len;
 }
 
-// The parts of an HTTP request a pasted curl command sets, and what an undo of it puts back.
 pub const Parts = struct {
     method: model.Method,
     url: []const u8,

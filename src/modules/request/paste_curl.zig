@@ -46,8 +46,8 @@ pub fn pasted(before: []const u8, now: []const u8) bool {
     return curl.is_curl(now) and changed(before, now) > TYPED_MAX;
 }
 
-// How many bytes of `now` are new: what is left between the part it shares with `before` at the
-// start and the part it shares at the end. A paste over a selection changes only its span.
+// A paste over a selection changes only the span between what `now` shares with `before` at
+// the start and at the end, whatever the lengths around it.
 pub fn changed(before: []const u8, now: []const u8) usize {
     var head: usize = 0;
     while (head < before.len and head < now.len and before[head] == now[head]) head += 1;

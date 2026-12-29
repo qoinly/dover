@@ -649,7 +649,6 @@ fn put_header(st: *State, name: []const u8, value: []const u8) !void {
     try st.headers.append(st.a, .{ .id = "", .key = name, .value = value });
 }
 
-// content, =content or name=content, encoded unless `as_is`; null for the @file forms.
 fn urlencode_arg(a: std.mem.Allocator, v: []const u8, as_is: bool) !?[]const u8 {
     const eq = std.mem.indexOfScalar(u8, v, '=');
     const at = std.mem.indexOfScalar(u8, v, '@');
@@ -676,7 +675,6 @@ fn encode_into(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8, as_
     }
 }
 
-// -F name=value, name=@path[;type=...][;filename=...], name=<path (its content as the value).
 fn add_form(st: *State, flag: []const u8, v: []const u8, literal: bool) !void {
     const eq = std.mem.indexOfScalar(u8, v, '=') orelse return st.leave(flag, v);
     const name = v[0..eq];
@@ -789,7 +787,6 @@ fn checked_headers(st: *State) ![]const model.KeyValueEntry {
     return kept.toOwnedSlice(st.a);
 }
 
-// A header name is an RFC 9110 token.
 fn token(s: []const u8) bool {
     if (s.len == 0) return false;
     for (s) |c| switch (c) {
@@ -811,7 +808,6 @@ fn checked_auth(st: *State) !model.Auth {
     return .{ .kind = .none };
 }
 
-// The URL among the bare words: the first that reads like one, else the first that is not empty.
 fn pick_url(words: []const []const u8) ?[]const u8 {
     for (words) |w| {
         if (std.mem.indexOf(u8, w, "://") != null or std.mem.startsWith(u8, w, "{{")) return w;
