@@ -632,6 +632,9 @@ fn header_value(rec: *Rec, name: []const u8) ?[]const u8 {
 // itself replaces Dover's default of that name: sent twice, a server joins the two
 // ("Accept: */*,application/json") or takes the wrong one.
 fn write_head_start(hw: *std.Io.Writer, built: build.BuiltRequest, target: Target) !void {
+    // A CR or LF would end a head line early, and the rest would be read as lines of their own.
+    if (breaks_line(target.path) or breaks_line(target.host)) return error.LineBreakInHead;
+    for (built.headers) |h| if (breaks_line(h.name) or breaks_line(h.value)) return error.LineBreakInHead;
     try hw.print("{s} {s} HTTP/1.1\r\n", .{ @tagName(built.method), target.path });
     const default_port = (target.secure and target.port == 443) or (!target.secure and target.port == 80);
     if (has_header(built.headers, "Host")) {
@@ -678,6 +681,25 @@ test "a header the request sets replaces Dover's default of that name, whatever 
 }
 
 // How many header lines of `head` start with `name` (lower case, with its colon).
+fn breaks_line(s: []const u8) bool {
+    return std.mem.indexOfAny(u8, s, "\r\n") != null;
+}
+
+test "a line break in a header, the host or the path never reaches the head" {
+    const target: Target = .{ .secure = true, .host = "api.example.com", .port = 443, .path = "/v1" };
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    const split = [_]build.Header{.{ .name = "X-A", .value = "a\r\nTransfer-Encoding: chunked" }};
+    const req: build.BuiltRequest = .{ .method = .GET, .url = "https://api.example.com/v1", .headers = &split, .body = "" };
+    try testing.expectError(error.LineBreakInHead, write_head_start(&out.writer, req, target));
+    const named = [_]build.Header{.{ .name = "X-A\nX-B", .value = "1" }};
+    try testing.expectError(error.LineBreakInHead, write_head_start(&out.writer, .{ .method = .GET, .url = "", .headers = &named, .body = "" }, target));
+    var bad_path = target;
+    bad_path.path = "/v1 HTTP/1.1\r\nHost: evil\r\n\r\n";
+    try testing.expectError(error.LineBreakInHead, write_head_start(&out.writer, .{ .method = .GET, .url = "", .headers = &.{}, .body = "" }, bad_path));
+    try testing.expectEqual(@as(usize, 0), out.written().len);
+}
+
 fn count_ci(head: []const u8, name: []const u8) usize {
     var n: usize = 0;
     var it = std.mem.splitSequence(u8, head, "\r\n");
