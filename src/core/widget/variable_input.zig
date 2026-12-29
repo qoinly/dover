@@ -38,10 +38,15 @@ pub const NAME_MAX = 96;
 // Live variable resolution: color a {{var}} green when it resolves, red when it
 // doesn't. The hovered chip publishes its name + rect into caller-owned storage
 // (never the frame arena - f.hovered_id outlives it) so the hud can float the value.
+pub const HINT_RECTS = 8;
+
 pub const Hint = struct {
     resolve: ResolveFn,
     ctx: *anyopaque,
-    rect: *[4]f32,
+    // One rect per hovered chip this frame: a {{var}} in two fields gives two chips under the
+    // same hover id, and the tooltip must anchor on the one under the pointer.
+    rects: *[HINT_RECTS][4]f32,
+    rect_count: *usize,
     name: *[NAME_MAX]u8,
     name_len: *usize,
 };
@@ -306,7 +311,10 @@ fn var_chip(f: *Frame, name: []const u8, token: []const u8, opts: Opts) *Node {
             const n = @min(name.len, h.name.len);
             @memcpy(h.name[0..n], name[0..n]);
             h.name_len.* = n;
-            rect = h.rect;
+            if (h.rect_count.* < HINT_RECTS) {
+                rect = &h.rects[h.rect_count.*];
+                h.rect_count.* += 1;
+            }
         }
     }
     return chip(f, token, accent, name, rect, opts);

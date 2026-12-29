@@ -287,7 +287,9 @@ pub const App = struct {
     grpc_call_query: zigui.TextField = .{}, // the picker's search box
     grpc_badge_rect: [4]f32 = .{ 0, 0, 0, 0 }, // gRPC call-type badge anchor; hovering it shows the call-type legend
     vars_variant_rect: [4]f32 = .{ 0, 0, 0, 0 }, // the Variables panel variant-switcher trigger
-    var_hint_rect: [4]f32 = .{ 0, 0, 0, 0 }, // the hovered {{var}} chip, for the value tooltip
+    // The hovered {{var}} chips' rects, for the value tooltip.
+    var_hint_rects: [variable_input.HINT_RECTS][4]f32 = @splat(.{ 0, 0, 0, 0 }),
+    var_hint_rect_n: usize = 0,
     var_hint_name: [96]u8 = undefined, // its var name (written by the hovered chip, read by the hud)
     var_hint_name_len: usize = 0,
     // Real editable textareas for the body + scripts. Heap-allocated (set in
@@ -514,6 +516,9 @@ pub const App = struct {
         net_send.land_picked(app); // a send confirmed in the variant picker, on this frame's tabs
         app.sync_sidebar_selection(); // keep the sidebar highlight on the active tab's request
         app.var_hint_name_len = 0; // re-published each frame by the hovered {{var}} chip, if any
+        // A chip built but never drawn would leave last frame's rect for its slot.
+        for (app.var_hint_rects[0..app.var_hint_rect_n]) |*r| r.* = .{ 0, 0, 0, 0 };
+        app.var_hint_rect_n = 0;
         app.toast_floor = 0; // likewise by a view with a bar at its foot
         // Surface a stashed startup warning once (boot ran before toasts existed).
         if (app.boot_warning.len > 0) {

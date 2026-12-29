@@ -27,7 +27,8 @@ pub fn make(f: *Frame, app: *App) ?variable_input.Hint {
     return .{
         .resolve = resolve,
         .ctx = c,
-        .rect = &app.var_hint_rect,
+        .rects = &app.var_hint_rects,
+        .rect_count = &app.var_hint_rect_n,
         .name = &app.var_hint_name,
         .name_len = &app.var_hint_name_len,
     };
@@ -41,11 +42,15 @@ fn resolve(ctx: *anyopaque, name: []const u8) ?variable_input.Resolved {
 }
 
 // Drawn in the hud: when a {{var}} chip is hovered it publishes its name (into an
-// app buffer, so nothing dangles) and rect; float its resolved value there.
-pub fn tooltip(f: *Frame, app: *App) ?*Node {
-    if (app.var_hint_name_len == 0) return null;
+// app buffer, so nothing dangles) and its rect; float its resolved value there.
+pub fn tooltips(f: *Frame, app: *App, layers: *std.ArrayList(*Node)) void {
+    if (app.var_hint_name_len == 0) return;
     const name = app.var_hint_name[0..app.var_hint_name_len];
-    return zigui.tooltip_overlay(.{ .text = tooltip_text(f, app, name), .trigger = &app.var_hint_rect });
+    const text = tooltip_text(f, app, name);
+    // Each draws only when the pointer is on its own chip.
+    for (app.var_hint_rects[0..app.var_hint_rect_n]) |*r| {
+        layers.append(f.arena, zigui.tooltip_overlay(.{ .text = text, .trigger = r })) catch {};
+    }
 }
 
 fn tooltip_text(f: *Frame, app: *App, name: []const u8) []const u8 {
