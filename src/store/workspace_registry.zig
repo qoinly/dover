@@ -57,7 +57,8 @@ pub const Registry = struct {
     repo: Str(512) = .{}, // the default repo dir new workspaces are created in
 
     pub fn find(self: *const Registry, id: []const u8) ?usize {
-        for (self.entries[0..self.len], 0..) |*e, i| {
+        const n = @atomicLoad(usize, &self.len, .acquire); // pairs with add
+        for (self.entries[0..n], 0..) |*e, i| {
             if (e.id.eql(id)) return i;
         }
         return null;
@@ -71,16 +72,16 @@ pub const Registry = struct {
 
     // Add a workspace, or update its name/path if the id is already registered.
     pub fn add(self: *Registry, id: []const u8, name: []const u8, path: []const u8) void {
-        const i = self.find(id) orelse blk: {
-            if (self.len >= MAX) return;
-            const idx = self.len;
-            self.len += 1;
-            self.entries[idx] = .{};
-            break :blk idx;
-        };
-        self.entries[i].id.set(id);
-        self.entries[i].name.set(name);
-        self.entries[i].path.set(path);
+        const known = self.find(id);
+        const i = known orelse self.len;
+        if (i >= MAX) return;
+        const e = &self.entries[i];
+        if (known == null) e.* = .{};
+        e.id.set(id);
+        e.name.set(name);
+        e.path.set(path);
+        // Counted once it is whole: a cloud sync's worker looks names up in this list meanwhile.
+        if (known == null) @atomicStore(usize, &self.len, i + 1, .release);
     }
 
     // Drop a workspace from the list, keeping the others in order. The active id is left
