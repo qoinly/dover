@@ -7,8 +7,8 @@ const std = @import("std");
 pub fn strip(a: std.mem.Allocator, text: []const u8) ![]const u8 {
     if (std.mem.indexOfScalar(u8, text, '/') == null) return text;
     var out: std.ArrayList(u8) = try .initCapacity(a, text.len);
-    var line_start: usize = 0; // where the current line starts in `out`
-    var noted = false; // the current line had a note taken out
+    var line_start: usize = 0;
+    var noted = false;
     var in_string = false;
     var i: usize = 0;
     while (i < text.len) {
@@ -20,8 +20,8 @@ pub fn strip(a: std.mem.Allocator, text: []const u8) ![]const u8 {
                 i += 2;
                 continue;
             }
-            if (c == '"' or c == '\n') in_string = false;
-            if (c == '\n') {
+            if (c == '"' or c == '\n' or c == '\r') in_string = false;
+            if (c == '\n' or c == '\r') {
                 line_start = out.items.len;
                 noted = false;
             }
@@ -35,21 +35,23 @@ pub fn strip(a: std.mem.Allocator, text: []const u8) ![]const u8 {
             continue;
         }
         if (c == '/' and i + 1 < text.len and text[i + 1] == '/') {
-            const nl = std.mem.indexOfScalarPos(u8, text, i, '\n') orelse text.len;
-            i = if (nl > i and nl < text.len and text[nl - 1] == '\r') nl - 1 else nl;
+            // A lone \r ends a line too, or a body with old Mac line endings would lose the rest.
+            i = std.mem.indexOfAnyPos(u8, text, i, "\r\n") orelse text.len;
             noted = true;
             continue;
         }
         if (c == '/' and i + 1 < text.len and text[i + 1] == '*') {
             const close = std.mem.indexOfPos(u8, text, i + 2, "*/") orelse {
                 out.appendSliceAssumeCapacity(text[i..]);
+                noted = false; // the kept text is the user's, trailing spaces and all
                 break;
             };
             i = close + 2;
             noted = true;
             continue;
         }
-        const nl_len: usize = if (c == '\n') 1 else if (c == '\r' and i + 1 < text.len and text[i + 1] == '\n') 2 else 0;
+        const crlf = c == '\r' and i + 1 < text.len and text[i + 1] == '\n';
+        const nl_len: usize = if (crlf) 2 else if (c == '\n' or c == '\r') 1 else 0;
         if (nl_len > 0) {
             end_line(&out, line_start, noted);
             if (!(noted and out.items.len == line_start)) out.appendSliceAssumeCapacity(text[i .. i + nl_len]);
@@ -62,17 +64,16 @@ pub fn strip(a: std.mem.Allocator, text: []const u8) ![]const u8 {
         i += 1;
     }
     end_line(&out, line_start, noted);
-    // A last line that held only a note takes the newline before it too.
+    // Otherwise a body that ends in a note would be sent with a newline it never ended in.
     if (noted and out.items.len == line_start and line_start > 0) {
         var end = line_start - 1;
-        if (end > 0 and out.items[end - 1] == '\r') end -= 1;
+        if (end > 0 and out.items[end] == '\n' and out.items[end - 1] == '\r') end -= 1;
         out.shrinkRetainingCapacity(end);
     }
     std.debug.assert(out.items.len <= text.len);
     return out.items;
 }
 
-// A line a note was taken from loses its trailing spaces, and all of itself when that was all.
 fn end_line(out: *std.ArrayList(u8), line_start: usize, noted: bool) void {
     std.debug.assert(line_start <= out.items.len);
     if (!noted) return;
@@ -158,4 +159,43 @@ test "json_comments: every result parses as JSON" {
         try testing.expect(v == .object);
         try testing.expect(v.object.get("removed") == null);
     }
+}
+
+test "json_comments: edge cases strip only the notes" {
+    try expect_strip("{\"a\":\"x\\\\\"}", "{\"a\":\"x\\\\\"} // c");
+    try expect_strip("{\"a\":1}", "{\"a\":1} // x");
+    try expect_strip("{}", "{}\r\n// x");
+    try expect_strip("", "// x");
+    try expect_strip("", "/* only */");
+    try expect_strip("{}", "/*/ x */{}");
+    try expect_strip("{\"a\": 1}", "{\"a\": 1}/**/");
+    try expect_strip(" */{}", "/* /* */ */{}");
+    try expect_strip("{\"a\": 1,\n\"b\": 2}", "{\"a\": 1, // x */ \n\"b\": 2}");
+    try expect_strip("{\"k\": \"v\"\n}", "{\"k\": \"v\" // \"q\n}");
+    try expect_strip("{ \"s\": \"a\\\"b\"  }", "{ \"s\": \"a\\\"b\" /* \" */ }");
+    try expect_strip("{\n\"a\": 1 ,\n\"b\": 2\n}", "{\n\"a\": 1 /* x\n*/,\n\"b\": 2\n}");
+    try expect_strip("{\"\u{e9}\": \"\u{65e5} // x\"}", "{\"\u{e9}\": \"\u{65e5} // x\"} // \u{fc}");
+    try expect_strip("{\"a\": \"x // y", "{\"a\": \"x // y");
+}
+
+test "json_comments: a lone carriage return ends a line note" {
+    try expect_strip("{\r\"a\":1\r}", "{\r// x\r\"a\":1\r}");
+    try expect_strip("{\"a\":1}", "{\"a\":1}\r// x");
+    try expect_strip("{}\r", "{}\r\r// x");
+    try expect_strip("[1]\r", "[1]\r\r/* x */");
+    try expect_strip("{}\r\n", "{}\r\n\r// x");
+    try expect_strip("{\"a\":\"x\r\"b\":1}", "{\"a\":\"x\r// y\r\"b\":1}");
+}
+
+test "json_comments: an unclosed block note keeps its trailing spaces" {
+    try expect_strip("{\"a\":1  /* open  ", "{\"a\":1 /* x */ /* open  ");
+}
+
+test "json_comments: JSON with no notes comes back byte for byte" {
+    const cases = [_][]const u8{
+        "{\"u\": \"https://a//b\", \"p\": \"/* x */\", \"q\": \"a\\\\\", \"r\": \"\\\"//\"}",
+        "{\r\n  \"a\": [1, 2 / 3],\r\n  \"\u{e9}\": \"\\n//\\r\"\r\n}",
+        "[\"/\", \"*\", \"//\", \"/*\", \"*/\", \"{{x}}\"]",
+    };
+    for (cases) |c| try expect_strip(c, c);
 }

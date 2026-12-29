@@ -42,7 +42,7 @@ pub const NetOpts = struct {
     timeout_ms: u32 = 30000,
     verify_tls: bool = true,
     send_cookies: bool = true,
-    json_comments: bool = true, // take // and /* */ notes out of a JSON body
+    json_comments: bool = true,
     // Shared cancel for a whole run: the UI aborts the in-flight request through it (and the runner
     // checks it between requests). Null = a private one-shot cancel, as for a standalone send.
     cancel: ?*conn.Cancel = null,

@@ -237,8 +237,6 @@ pub fn build_effective(app: *App, arena: std.mem.Allocator, files: file_gate.Gat
     return build.build(app.sys, arena, eff, map, files) catch null;
 }
 
-// The notes a JSON body may carry, taken out when Settings allows them. After the pre-request
-// script, which reads the body as the user wrote it.
 fn strip_json_notes(app: *const App, a: std.mem.Allocator, eff: *model.Request) void {
     if (!app.settings.json_comments or eff.body.kind != .json) return;
     eff.body.raw_text = json_comments.strip(a, eff.body.raw_text) catch eff.body.raw_text;
@@ -385,6 +383,7 @@ pub fn start(app: *App) void {
     // one-shot POST and the subscription path, which share `built`).
     if (eff.protocol == .graphql) eff.graphql.query = resolve_fragments(app, ra, rid, eff.graphql.query);
 
+    // After run_pre: a script sees the body as the user typed it, and notes it adds go too.
     strip_json_notes(app, ra, &eff);
     const built = build.build(app.sys, ra, eff, send_map, file_prompt.gate(app)) catch |err| {
         rq.deinit();
