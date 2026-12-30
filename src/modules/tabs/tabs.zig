@@ -581,17 +581,21 @@ fn reopen_draft(app: *App, uid: []const u8, method: model.Method) void {
     }
 }
 
-// Flush the active tab's editor content to its on-disk working copy (called on app
-// close and before a workspace switch, since a tab edited but never switched away
-// from was not flushed by ensure). A draft always flushes; a saved tab flushes only
+// Flush the editors' content to its tab's on-disk working copy (called on app close and
+// before a workspace switch, since a tab edited but never switched away from was not flushed
+// by ensure). The tab the editors hold, not the active one: a tab picked in this very frame
+// is active before they hold it. A draft always flushes; a saved tab flushes only
 // when it was edited and has no overflow field (mirrors the ensure switch rule).
-pub fn flush_active(app: *App) void {
-    if (app.active_tab >= app.open_count) return;
-    const t = &app.open_tabs[app.active_tab];
-    if (t.kind != .request) return;
-    const dirty_saveable = app.editors.loaded_dirty and !app.editors.loaded_overflow;
-    if (!t.draft and !dirty_saveable) return;
-    app.editors.save_copy(app.sys, t.request_id());
+pub fn flush_editors(app: *App) void {
+    const id = app.editors.loaded_tab();
+    if (id.len == 0) return;
+    const t = for (app.open_tabs[0..app.open_count]) |*o| {
+        if (o.kind == .request and std.mem.eql(u8, o.request_id(), id)) break o;
+    } else return;
+    // The dirty flag is the last frame's: what was typed in this one shows in the hash.
+    const edited = app.editors.loaded_dirty or app.editors.content_hash() != app.editors.last_flush_hash;
+    if (!t.draft and (!edited or app.editors.loaded_overflow)) return;
+    app.editors.save_copy(app.sys, id);
 }
 
 // The display title for open tab `index`, resolved fresh against the current tree (a

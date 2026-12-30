@@ -1510,7 +1510,7 @@ pub const App = struct {
         app.toast(if (app.settings.cpu_normalized) "CPU shown across all cores" else "CPU shown per core", .default);
     }
 
-    // What a quit writes before the process ends: the active tab's unsaved edits (a draft, or an
+    // What a quit writes before the process ends: the unsaved edits in the editors (a draft, or an
     // edited saved tab's working copy), the open-tab session (so a relaunch reopens where you left
     // off), and settings (the sidebar width resizes too often to save per drag tick).
     // Once per process: a Restart to Update flushes before it exits, and the exit's own quit
@@ -1519,7 +1519,7 @@ pub const App = struct {
         if (app.quit_flushed) return;
         app.quit_flushed = true;
         scope_auth.commit(app);
-        tabs.flush_active(app);
+        tabs.flush_editors(app);
         tabs.session_save(app);
         app.save_settings();
         dvex_dialog_widget.forget(&app.dvex_dialog, app.sys.gpa); // an open file's values and its passphrase

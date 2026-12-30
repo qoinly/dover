@@ -165,7 +165,7 @@ fn remember_from(app: *App) void {
 
 fn start_switch(app: *App, b: *const refs.Branch) void {
     const dir = active_dir(app) orelse return;
-    tabs.flush_active(app); // the active tab's edits are on disk before the tree changes
+    tabs.flush_editors(app); // unsaved edits are on disk before the tree changes
     remember_from(app);
     if (!job.start(.switch_to, app.sys, dir, b)) app.toast("Git is busy. Try again in a moment.", .default);
 }

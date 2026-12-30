@@ -166,7 +166,7 @@ fn reopen_active(app: *App, idx: usize) void {
     if (run_blocks(app)) return;
     // The outgoing workspace's tabs are saved first: both calls read the active workspace,
     // so they must run before set_active below.
-    tabs.flush_active(app);
+    tabs.flush_editors(app);
     tabs.session_save(app);
 
     app.store.reopen(e.path.slice()) catch {
@@ -200,7 +200,7 @@ fn reopen_active(app: *App, idx: usize) void {
     app.collections = .{}; // the new tree has different ids; reset expand + select
     // A request id can repeat across trees, so drop the editor's loaded-tab memo:
     // the next ensure() must reseed from the new workspace, not skip on a false
-    // id match. (flush_active above already persisted the outgoing edits.)
+    // id match. (flush_editors above already persisted the outgoing edits.)
     app.editors.invalidate();
     // Open tabs belong to the workspace they were opened in: restore its own bucket, or
     // seed or blank it on a first visit.
