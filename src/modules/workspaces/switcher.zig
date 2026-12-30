@@ -222,6 +222,23 @@ fn fresh_name(app: *App, buf: []u8) []const u8 {
     return base;
 }
 
+// The workspace open before this one, while it is still listed and not the open one.
+var previous_id: [ids.SAFE_MAX]u8 = undefined;
+var previous_len: usize = 0;
+
+pub fn previous(app: *App) ?[]const u8 {
+    const id = previous_id[0..previous_len];
+    if (id.len == 0 or app.registry.active_id.eql(id)) return null;
+    return if (app.registry.find(id) != null) id else null;
+}
+
+fn note_previous(app: *App) void {
+    const id = app.registry.active_id.slice();
+    std.debug.assert(id.len <= previous_id.len);
+    @memcpy(previous_id[0..id.len], id);
+    previous_len = id.len;
+}
+
 fn reopen_active(app: *App, idx: usize) void {
     const e = &app.registry.entries[idx];
     // A run's worker reads and writes this workspace's variables until it exits; switching
@@ -253,6 +270,7 @@ fn reopen_active(app: *App, idx: usize) void {
         }
     };
     app.variant_locks.load(e.id.slice()); // remembered variant picks follow the workspace
+    if (!app.registry.active_id.eql(e.id.slice())) note_previous(app);
     app.registry.set_active(e.id.slice());
     app.workspace = app.store.workspace;
     app.workspace_name = e.name.slice(); // points into the app-resident registry
@@ -325,4 +343,25 @@ test "a waiting switch names its workspace until it is cancelled" {
     try std.testing.expectEqualStrings("req_1", after_id[0..after_len]);
     later(app, .switch_to, "ws_a");
     try std.testing.expectEqual(@as(usize, 0), after_len);
+}
+
+test "the workspace open before this one is offered while it is still there" {
+    const gpa = std.testing.allocator;
+    const app = try gpa.create(App);
+    defer gpa.destroy(app);
+    app.* = .{};
+    var reg: workspace_registry.Registry = .{};
+    app.registry = &reg;
+    reg.add("ws_a", "A", "/tmp/a");
+    reg.add("ws_b", "B", "/tmp/b");
+    reg.set_active("ws_a");
+    previous_len = 0;
+    defer previous_len = 0;
+    try std.testing.expectEqual(null, previous(app));
+    note_previous(app);
+    try std.testing.expectEqual(null, previous(app)); // still the open one
+    reg.set_active("ws_b");
+    try std.testing.expectEqualStrings("ws_a", previous(app).?);
+    reg.remove("ws_a");
+    try std.testing.expectEqual(null, previous(app));
 }

@@ -141,6 +141,7 @@ fn chain(f: *Frame, app: *App) ?*Node {
     }
     if (workspace_wait.view(f, app)) |n| return n;
     if (command_palette.view(f, app)) |n| return n;
+    if (comptime !is_touch) if (app.menu == .none) workspace_dropdown.shortcut(app);
     return menu_view(f, app);
 }
 
@@ -821,6 +822,7 @@ test "a workspace whose id is an action's switches; only the marked id runs the 
 
 pub fn open_workspace(app: *App) void {
     workspace_dropdown.reset();
+    workspace_dropdown.select_active(app);
     open(app, .workspace);
 }
 pub fn open_env(app: *App) void {
@@ -931,22 +933,25 @@ fn open(app: *App, m: @TypeOf(app.menu)) void {
     reset_sheet();
 }
 
-// The workspace dropdown's actions, pinned under its list of workspaces:
-// create/rename/remove/clone/export, the addon's entries, and import.
-fn workspace_actions(f: *Frame, app: *App) []const MenuEntry {
+// The workspace menu's actions: ways to get another workspace under the list, and on its second
+// page what is done to the open one, removing it last and apart.
+fn workspace_actions(f: *Frame, app: *App) workspace_dropdown.Actions {
     var items: std.ArrayList(MenuEntry) = .empty;
-    items.append(f.arena, .{ .kind = .item, .id = "ws-create", .label = "Create Workspace", .icon = .plus }) catch {};
     items.append(f.arena, .{ .kind = .item, .id = "ws-rename", .label = "Rename Workspace", .icon = .pencil }) catch {};
-    // The only workspace can't go, so it isn't offered.
-    items.append(f.arena, .{ .kind = .item, .id = "ws-remove", .label = "Remove Workspace", .icon = .trash, .destructive = true, .disabled = app.registry.len < 2 }) catch {};
-    items.append(f.arena, .{ .kind = .item, .id = "ws-clone", .label = "Clone from Git", .icon = .git_branch }) catch {};
-    items.append(f.arena, .{ .kind = .item, .id = "ws-export", .label = "Export workspace", .icon = .arrow_down_to_line }) catch {};
     items.append(f.arena, .{ .kind = .item, .id = "ws-vars", .label = "Workspace Variables", .icon = .layers }) catch {};
+    items.append(f.arena, .{ .kind = .item, .id = "ws-import", .label = "Import Collection", .icon = .doc }) catch {};
+    items.append(f.arena, .{ .kind = .item, .id = "ws-export", .label = "Export workspace", .icon = .arrow_down_to_line }) catch {};
     addon.workspace_menu(f, app, &items);
     items.append(f.arena, .{ .kind = .separator }) catch {};
-    items.append(f.arena, .{ .kind = .item, .id = "ws-import", .label = "Import Collection", .icon = .doc }) catch {};
-    return items.toOwnedSlice(f.arena) catch &.{};
+    // The only workspace can't go, so it isn't offered.
+    items.append(f.arena, .{ .kind = .item, .id = "ws-remove", .label = "Remove Workspace", .icon = .trash, .destructive = true, .disabled = app.registry.len < 2 }) catch {};
+    return .{ .add = &workspace_add, .manage = items.items };
 }
+
+const workspace_add = [_]MenuEntry{
+    .{ .kind = .item, .id = "ws-create", .label = "Create Workspace", .icon = .plus },
+    .{ .kind = .item, .id = "ws-clone", .label = "Clone from Git", .icon = .git_branch },
+};
 
 fn active_request(app: *App) ?*const model.Request {
     if (app.tabs.len == 0) return null;

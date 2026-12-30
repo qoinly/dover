@@ -51,6 +51,7 @@ const groups = [_]Group{
     } },
     .{ .title = "App", .rows = &.{
         .{ .bind = .{ .label = "Command palette", .action = .palette } },
+        .{ .bind = .{ .label = "Switch workspace", .action = .switch_workspace } },
     } },
 };
 
@@ -68,6 +69,7 @@ fn label_of(a: keymap.Action) []const u8 {
         .new_request => "New request",
         .import_collection => "Import collection",
         .focus_url => "Focus URL",
+        .switch_workspace => "Switch workspace",
     };
 }
 

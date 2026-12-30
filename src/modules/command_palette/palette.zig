@@ -7,6 +7,9 @@ const modal = @import("../../core/widget/modal.zig");
 const settings_dialog = @import("../settings/dialog.zig");
 const tabs = @import("../tabs/tabs.zig");
 const switcher = @import("../workspaces/switcher.zig");
+const workspace_menu = @import("../workspaces/dropdown.zig");
+const overlay = @import("../../core/shell/overlay.zig");
+const keymap = @import("../../core/keymap.zig");
 const update_ui = @import("../update/ui.zig");
 const history_view = @import("../history/history_view.zig");
 const runner = @import("../runner/runner.zig");
@@ -24,7 +27,7 @@ const url_tail = @import("url_tail.zig");
 const Item = struct {
     icon: zigui.Icon,
     label: []const u8,
-    shortcut: ?[]const u8 = null,
+    shortcut: ?keymap.Action = null,
     action: ?*const fn (*App) void = null,
     // A command the add-on offers, run through its palette_select hook.
     addon_id: []const u8 = "",
@@ -63,9 +66,10 @@ fn suggested(f: *Frame, app: *App) []const Item {
 }
 
 const base_commands = [_]Item{
-    .{ .icon = .plus, .label = "New request tab", .shortcut = "T", .action = tabs.new_draft },
+    .{ .icon = .plus, .label = "New request tab", .shortcut = .new_tab, .action = tabs.new_draft },
     .{ .icon = .clock, .label = "History", .action = history_view.open },
-    .{ .icon = .folder, .label = "Create workspace", .action = switcher.create },
+    .{ .icon = .folder, .label = "Switch workspace", .shortcut = .switch_workspace, .action = if (is_touch) overlay.open_workspace else workspace_menu.open_keyboard },
+    .{ .icon = .folder_plus, .label = "Create workspace", .action = switcher.create },
     .{ .icon = .square_terminal, .label = "Run Collection", .action = runner.open_active },
     .{ .icon = .sun, .label = "Switch theme", .action = App.toggle_theme },
     .{ .icon = .bolt, .label = "Toggle idle polling", .action = App.toggle_idle_poll },
@@ -470,8 +474,7 @@ fn command_row(f: *Frame, app: *App, it: Item, index: usize) *Node {
     kids.append(f.arena, zigui.text(it.label, .{ .size = 13, .color = fg })) catch {};
     if (it.shortcut) |sc| {
         kids.append(f.arena, zigui.spacer()) catch {};
-        const keys = f.arena.dupe([]const u8, &.{ zigui.key_command, sc }) catch &.{};
-        kids.append(f.arena, zigui.kbd(keys)) catch {};
+        kids.append(f.arena, zigui.kbd(keymap.chips(app.keymap.get(sc), f.arena))) catch {};
     }
     return zigui.row(.{
         .height = 34,

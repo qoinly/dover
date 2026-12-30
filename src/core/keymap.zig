@@ -8,7 +8,7 @@ const zigui = @import("zigui");
 // settings.toml (`sc_<action> = "cmd+shift+K"`). The tab-nav ranges (next/prev/go-to-tab) are
 // fixed and not part of this registry.
 
-pub const Action = enum { new_tab, close_tab, send, save, find, goto_line, palette, new_collection, new_folder, new_request, import_collection, focus_url };
+pub const Action = enum { new_tab, close_tab, send, save, find, goto_line, palette, new_collection, new_folder, new_request, import_collection, focus_url, switch_workspace };
 pub const COUNT = @typeInfo(Action).@"enum".field_names.len;
 
 // A key is either a printable char (uppercased) or Enter. That covers every default binding
@@ -73,6 +73,7 @@ fn default_chords() [COUNT]Chord {
     c[@backingInt(Action.new_request)] = .{ .ch = 'N' };
     c[@backingInt(Action.import_collection)] = .{ .shift = true, .ch = 'I' };
     c[@backingInt(Action.focus_url)] = .{ .ch = 'L' };
+    c[@backingInt(Action.switch_workspace)] = .{ .ch = 'O' };
     return c;
 }
 
