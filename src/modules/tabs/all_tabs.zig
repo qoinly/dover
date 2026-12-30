@@ -5,6 +5,7 @@ const Node = zigui.Node;
 const App = @import("../../app.zig").App;
 const model = @import("../../model/root.zig");
 const color_maps = @import("../../core/theme/color_maps.zig");
+const field_focus = @import("../../core/widget/field_focus.zig");
 const tabs = @import("tabs.zig");
 
 // The all-tabs overflow popover: a capped, scrollable list of every open tab over a pinned
@@ -79,7 +80,7 @@ pub fn view(f: *Frame, app: *App) ?*Node {
     });
 
     // A click on the backdrop dismisses; the card sits top-right, just under the strip.
-    return zigui.col(.{ .grow = 1, .on_click = zigui.on(App, App.close_menu) }, &.{
+    return zigui.col(.{ .grow = 1, .on_click = zigui.on(App, dismiss) }, &.{
         // The overlay lays out in window coords, so clear the titlebar + tab strip.
         zigui.col(.{ .height = f.body.origin.y + STRIP_H + 2 }, &.{}),
         zigui.row(.{}, &.{
@@ -158,7 +159,7 @@ fn close_x(f: *Frame, title: []const u8, c: *Row) *Node {
 fn handle_keys(app: *App) void {
     for (zigui.key_presses()) |ev| {
         switch (ev.code) {
-            .escape => return app.close_menu(),
+            .escape => return dismiss(app),
             .backspace => app.all_tabs.pop(),
             .char => if (!ev.mods.cmd) app.all_tabs.push(ev.ch),
             else => {},
@@ -212,6 +213,12 @@ fn footer(f: *Frame, n: usize) *Node {
 
 // Clicking the card must not fall through to the backdrop's dismiss.
 fn absorb(_: ?*anyopaque) void {}
+
+// Without choosing anything (Escape, a press outside).
+fn dismiss(app: *App) void {
+    app.close_menu();
+    field_focus.give_back(app);
+}
 
 fn activate(ctx: ?*anyopaque) void {
     const c: *Row = @ptrCast(@alignCast(ctx.?));

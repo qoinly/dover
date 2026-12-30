@@ -10,6 +10,7 @@ const switcher = @import("../workspaces/switcher.zig");
 const workspace_menu = @import("../workspaces/dropdown.zig");
 const overlay = @import("../../core/shell/overlay.zig");
 const keymap = @import("../../core/keymap.zig");
+const crud = @import("../collections/crud.zig");
 const field_focus = @import("../../core/widget/field_focus.zig");
 const update_ui = @import("../update/ui.zig");
 const history_view = @import("../history/history_view.zig");
@@ -613,6 +614,7 @@ pub fn open(app: *App) void {
     // A menu left open under it would read the same keys once it closes.
     if (app.menu != .none) app.close_menu();
     app.palette.open = true;
+    if (app.crud.inline_open) crud.commit_inline(app); // before the index, which then has the new name
     search.rebuild_index(app);
 }
 

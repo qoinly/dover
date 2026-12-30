@@ -538,7 +538,7 @@ pub const App = struct {
         // so its native text field (a real view over the surface on macOS) stops
         // drawing over the overlay. Only focused_input, not the textareas (kit-drawn,
         // no native bleed), and not dialog fields (their own TextFields).
-        if (comptime !is_phone) field_focus.tick(app);
+        if (comptime !is_phone) field_focus.tick(f, app);
         if (app.overlay_active()) app.editors.focused_input = 0;
         // Before the completion ticks, so a popup that opens this frame still sets its own.
         env_manager_dialog.keep_tab(&app.env_manager);
@@ -1656,7 +1656,7 @@ pub const App = struct {
     // still focused would keep them. Desktop only, as a phone's sheets have fields of their own.
     pub fn keyboard_taken(app: *const App) bool {
         if (comptime is_phone) return false;
-        return app.palette.open or app.menu == .workspace or app.menu == .branches;
+        return app.palette.open or app.menu == .workspace or app.menu == .branches or app.menu == .tabs;
     }
 
     // Any dropdown, context menu, or modal is up (something is drawn over the body).

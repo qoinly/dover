@@ -165,6 +165,7 @@ fn menu_view(f: *Frame, app: *App) ?*Node {
         for (zigui.key_presses()) |ev| {
             if (ev.code != .escape) continue;
             app.close_menu();
+            field_focus.give_back(app);
             app.escape_spent = true; // the body is built after this: its shortcuts skip the key
             return null;
         }

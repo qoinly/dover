@@ -4,6 +4,7 @@ const addon = @import("addon");
 const App = @import("../../app.zig").App;
 const Editors = @import("../../modules/request/Editors.zig");
 const crud = @import("../../modules/collections/crud.zig");
+const tabs = @import("../../modules/tabs/tabs.zig");
 const panel = @import("../../modules/variables/panel.zig");
 const scope_auth = @import("../../modules/variables/scope_auth.zig");
 
@@ -47,7 +48,7 @@ pub fn note_caret(app: *App) void {
 }
 
 // Once a frame, before the body is built. An edit is written as on any other blur.
-pub fn tick(app: *App) void {
+pub fn tick(f: *zigui.Frame, app: *App) void {
     if (!app.keyboard_taken()) {
         app.held_field = .{};
         return;
@@ -58,7 +59,10 @@ pub fn tick(app: *App) void {
     app.vars_panel.focused = 0;
     if (app.vars_panel.auth.focused != 0) scope_auth.blur(app);
     addon.focus_field(app, 0);
-    if (app.crud.inline_open) crud.commit_inline(app);
+    if (app.crud.inline_open) {
+        crud.commit_inline(app);
+        app.tabs = tabs.resolve_all(f, app); // the save read the tree again
+    }
 }
 
 // What was open over the body closed without a choice.
