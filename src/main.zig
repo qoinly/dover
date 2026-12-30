@@ -241,6 +241,11 @@ pub fn setup(sys: Sys, state: *App, s: *Session) void {
         }
         if (st.skipped > 0 and state.boot_warning.len == 0)
             state.boot_warning = "Some workspace files couldn't be read and were skipped (see the log).";
+    } else {
+        // Reads find nothing; store_ok stays false, which refuses the writes.
+        const root = if (s.registry.active_entry()) |e| e.path.slice() else "";
+        s.store = .unopened(sys, root, state.workspace);
+        state.store = &s.store.?;
     }
 
     // The variable store's key comes from the OS keychain. A failed open (no keychain, corrupt
