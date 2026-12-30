@@ -28,6 +28,7 @@ const kept = @import("../response/kept.zig");
 const watch = @import("../response/watch.zig");
 const git = @import("../sync/git.zig");
 const switcher = @import("switcher.zig");
+const undo_toast = @import("../environments/undo_toast.zig");
 const confirm_dialog = @import("../../core/widget/confirm_dialog.zig");
 const addon = @import("addon");
 const layout = @import("../../store/layout.zig");
@@ -295,6 +296,7 @@ fn remove_said(app: *App, id: []const u8, said: []const u8) void {
 
     const slot = &undo_slots[next_slot];
     next_slot = (next_slot + 1) % undo_slots.len;
+    undo_toast.retire(&app.toasts, slot);
     const e = app.registry.entries[app.registry.find(id).?];
     slot.* = .{ .used = true, .app = app, .was_active = app.registry.active_id.eql(id) };
     slot.id_len = copy(&slot.id, e.id.slice());
