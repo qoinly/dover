@@ -64,6 +64,7 @@ const all_tabs = @import("modules/tabs/all_tabs.zig");
 const Sys = @import("platform/sys.zig").Sys;
 const settings_store = @import("store/settings_store.zig");
 const keymap = @import("core/keymap.zig");
+const field_focus = @import("core/widget/field_focus.zig");
 const pins_store = @import("store/pins_store.zig");
 const file_consent = @import("store/file_consent.zig");
 const file_prompt = @import("modules/request/file_prompt.zig");
@@ -355,6 +356,8 @@ pub const App = struct {
     // An Escape closed a menu or a dialog this frame: that key is spent, so nothing app-level
     // (the find bar's own Escape) acts on it too. Read and cleared by the frame's key handling.
     escape_spent: bool = false,
+    // The focused single-line field's caret, a byte offset (field_focus.zig).
+    field_caret: usize = 0,
     menu_state: zigui.MenuState = .{},
     menu_anchor: [4]f32 = .{ 0, 0, 0, 0 },
     collections_add_rect: [4]f32 = .{ 0, 0, 0, 0 },
@@ -533,6 +536,7 @@ pub const App = struct {
         // drawing over the overlay. Only focused_input, not the textareas (kit-drawn,
         // no native bleed), and not dialog fields (their own TextFields).
         if (app.overlay_active()) app.editors.focused_input = 0;
+        if (app.keyboard_taken()) field_focus.let_go(app);
         // Before the completion ticks, so a popup that opens this frame still sets its own.
         env_manager_dialog.keep_tab(&app.env_manager);
         // The fields the last frame built are the order Tab moves along in this one.
@@ -1646,6 +1650,13 @@ pub const App = struct {
     }
 
     // Any dropdown, context menu, or modal is up (something is drawn over the body).
+    // The palette or a menu that filters as you type reads the keys itself: a field in the body
+    // still focused would keep them. Desktop only, as a phone's sheets have fields of their own.
+    pub fn keyboard_taken(app: *const App) bool {
+        if (comptime builtin.abi.isAndroid() or builtin.os.tag == .ios) return false;
+        return app.palette.open or app.menu == .workspace or app.menu == .branches;
+    }
+
     pub fn overlay_active(app: *const App) bool {
         return app.menu_open() or app.dialog_open();
     }

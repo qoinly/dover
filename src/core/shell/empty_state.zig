@@ -7,6 +7,7 @@ const Node = zigui.Node;
 const App = @import("../../app.zig").App;
 const model = @import("../../model/root.zig");
 const history = @import("../../history.zig");
+const Index = @import("../../store/Index.zig");
 const logo = @import("../logo.zig");
 const keymap = @import("../keymap.zig");
 const color_maps = @import("../theme/color_maps.zig");
@@ -51,7 +52,7 @@ fn ways_on(f: *Frame, app: *App, bare: bool) *Node {
     var kids: std.ArrayList(*Node) = .empty;
     var buf: [RECENT_MAX]*const model.Request = undefined;
     const fit: usize = @intFromFloat(std.math.clamp((f.body.size.height - AROUND_H) / ROW_H, 0, RECENT_MAX));
-    const last = recent(&app.history, app.registry.active_id.slice(), app.workspace, buf[0..fit]);
+    const last = recent(&app.history, app.registry.active_id.slice(), app.workspace, &app.store.index, buf[0..fit]);
     if (last.len > 0) {
         kids.append(f.arena, zigui.row(.{ .height = 26, .cross = .center, .pad = .{ .px = 8 } }, &.{
             zigui.text("Recently sent", .{ .size = 11, .weight = .medium, .color = t.muted_foreground }),
@@ -142,12 +143,13 @@ fn recent_row(f: *Frame, app: *App, r: *const model.Request) *Node {
 }
 
 // The requests sent last in `ws`, each once, newest first; one deleted since is skipped.
-fn recent(log: *const history.Log, ws_id: []const u8, ws: *const model.Workspace, out: []*const model.Request) []*const model.Request {
+fn recent(log: *const history.Log, ws_id: []const u8, ws: *const model.Workspace, index: *const Index, out: []*const model.Request) []*const model.Request {
     if (out.len == 0) return out;
     var buf: [history.CAP]*const history.Entry = undefined;
     var n: usize = 0;
     next: for (log.of_workspace(ws_id, &buf)) |e| {
         for (out[0..n]) |r| if (std.mem.eql(u8, r.id, e.rid())) continue :next;
+        if (index.lookup(e.rid()) == null) continue; // cheaper than walking a large tree for it
         out[n] = filter.find_request(ws, e.rid()) orelse continue;
         n += 1;
         if (n == out.len) break;
@@ -172,11 +174,14 @@ test "recent requests come once each, newest first, without the deleted ones" {
     const ws: model.Workspace = .{ .id = "w", .name = "W", .collections = &cols };
     for ([_][]const u8{ "a", "b", "gone", "a", "a" }) |rid| log.record("w", .GET, "https://x", rid, 200, 1, 1, 0);
     log.record("other", .GET, "https://x", "b", 200, 1, 1, 0);
+    var index: Index = .{};
+    defer index.map.deinit(gpa);
+    for ([_][]const u8{ "a", "b" }) |id| try index.put(gpa, id, .{ .path = "", .parent_id = "c", .kind = .request });
     var out: [5]*const model.Request = undefined;
-    const got = recent(log, "w", &ws, &out);
+    const got = recent(log, "w", &ws, &index, &out);
     try std.testing.expectEqual(@as(usize, 2), got.len);
     try std.testing.expectEqualStrings("a", got[0].id);
     try std.testing.expectEqualStrings("b", got[1].id);
-    try std.testing.expectEqual(@as(usize, 1), recent(log, "w", &ws, out[0..1]).len);
-    try std.testing.expectEqual(@as(usize, 0), recent(log, "w", &ws, out[0..0]).len);
+    try std.testing.expectEqual(@as(usize, 1), recent(log, "w", &ws, &index, out[0..1]).len);
+    try std.testing.expectEqual(@as(usize, 0), recent(log, "w", &ws, &index, out[0..0]).len);
 }

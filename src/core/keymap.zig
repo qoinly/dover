@@ -32,6 +32,16 @@ pub const Keymap = struct {
     pub fn set(self: *Keymap, a: Action, c: Chord) void {
         self.chords[@backingInt(a)] = c;
     }
+    // A person's own shortcuts, set before switch_workspace existed, keep their keys: it moves to
+    // the first free ones on the same letter.
+    pub fn settle(self: *Keymap) void {
+        const a: Action = .switch_workspace;
+        if (self.conflict(self.get(a), a) == null) return;
+        for ([_][2]bool{ .{ false, false }, .{ true, false }, .{ false, true }, .{ true, true } }) |m| {
+            const c: Chord = .{ .shift = m[0], .alt = m[1], .ch = 'O' };
+            if (self.conflict(c, a) == null) return self.set(a, c);
+        }
+    }
     pub fn reset(self: *Keymap) void {
         self.chords = default_chords();
     }
@@ -202,6 +212,17 @@ test "focus url is the primary modifier and L by default, and conflicts with not
     };
     try std.testing.expect(!km.match(.focus_url, shifted));
     try std.testing.expectEqual(@as(?Action, null), km.conflict(km.get(.focus_url), .focus_url));
+}
+
+test "switch workspace moves off keys a person already gave to something else" {
+    var km: Keymap = .{};
+    km.settle();
+    try std.testing.expect(!km.get(.switch_workspace).shift);
+    km.set(.send, .{ .ch = 'O' });
+    km.settle();
+    try std.testing.expect(km.get(.switch_workspace).shift);
+    try std.testing.expectEqual(@as(?Action, null), km.conflict(km.get(.switch_workspace), .switch_workspace));
+    try std.testing.expectEqual(@as(u8, 'O'), km.get(.send).ch);
 }
 
 test "Ctrl+Q quits on Linux only, and only on its own" {

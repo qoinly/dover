@@ -10,6 +10,7 @@ const switcher = @import("../workspaces/switcher.zig");
 const workspace_menu = @import("../workspaces/dropdown.zig");
 const overlay = @import("../../core/shell/overlay.zig");
 const keymap = @import("../../core/keymap.zig");
+const field_focus = @import("../../core/widget/field_focus.zig");
 const update_ui = @import("../update/ui.zig");
 const history_view = @import("../history/history_view.zig");
 const runner = @import("../runner/runner.zig");
@@ -68,7 +69,7 @@ fn suggested(f: *Frame, app: *App) []const Item {
 const base_commands = [_]Item{
     .{ .icon = .plus, .label = "New request tab", .shortcut = .new_tab, .action = tabs.new_draft },
     .{ .icon = .clock, .label = "History", .action = history_view.open },
-    .{ .icon = .folder, .label = "Switch workspace", .shortcut = .switch_workspace, .action = if (is_touch) overlay.open_workspace else workspace_menu.open_keyboard },
+    .{ .icon = .folder, .label = "Switch workspace", .shortcut = .switch_workspace, .action = if (is_touch) overlay.open_workspace else workspace_menu.open_from_palette },
     .{ .icon = .folder_plus, .label = "Create workspace", .action = switcher.create },
     .{ .icon = .square_terminal, .label = "Run Collection", .action = runner.open_active },
     .{ .icon = .sun, .label = "Switch theme", .action = App.toggle_theme },
@@ -130,10 +131,6 @@ fn update_items(f: *Frame, app: *App) []const Item {
 const PLACEHOLDER = "Search requests, commands…";
 
 pub fn view(f: *Frame, app: *App) ?*Node {
-    // While closed, note where the focused field's caret is, for dismiss() to give back.
-    if (!app.palette.open and app.editors.focused_input != 0) {
-        app.palette.resume_caret = zigui.text_field_caret();
-    }
     if (app.palette.open) handle_keys(f, app) else if (app.shortcut_capture == null) open_shortcut(app);
     if (!app.palette.open) return null;
     const rows = build_rows(f, app);
@@ -472,10 +469,10 @@ fn command_row(f: *Frame, app: *App, it: Item, index: usize) *Node {
     var kids: std.ArrayList(*Node) = .empty;
     kids.append(f.arena, zigui.icon(it.icon, .{ .size = 16, .color = if (sel) t.accent_foreground else t.muted_foreground })) catch {};
     kids.append(f.arena, zigui.text(it.label, .{ .size = 13, .color = fg })) catch {};
-    if (it.shortcut) |sc| {
+    if (it.shortcut) |sc| if (!is_touch) {
         kids.append(f.arena, zigui.spacer()) catch {};
         kids.append(f.arena, zigui.kbd(keymap.chips(app.keymap.get(sc), f.arena))) catch {};
-    }
+    };
     return zigui.row(.{
         .height = 34,
         .cross = .center,
@@ -613,10 +610,9 @@ pub fn warm(f: *Frame, app: *App) void {
 
 pub fn open(app: *App) void {
     app.palette.reset();
-    // Read before the next frame drops the body's field focus for the overlay. Its caret is
-    // the one view() noted last frame: this may run from a click, between frames, where the
-    // field cannot be asked.
-    app.palette.resume_input = app.editors.focused_input;
+    // A menu left open under it would read the same keys once it closes.
+    if (app.menu != .none) app.close_menu();
+    app.palette.resume_field = field_focus.held(app);
     app.palette.open = true;
     search.rebuild_index(app);
 }
@@ -697,16 +693,10 @@ fn run_entry(app: *App, e: *const State.Entry) void {
 }
 
 // Close without choosing anything (Escape, a press outside): the field that was being
-// edited takes the keyboard back. A chosen row or command decides the focus itself. Not on
-// a phone or tablet, where focusing a field raises the on-screen keyboard.
+// edited takes the keyboard back. A chosen row or command decides the focus itself.
 fn dismiss(app: *App) void {
-    const field = app.palette.resume_input;
     close(app);
-    if (field == 0 or is_touch) return;
-    // Reached again, a field has its whole text selected and the next key would replace it:
-    // ask for the caret where it was instead.
-    zigui.text_field_reach_caret(field, app.palette.resume_caret);
-    app.editors.focus_input(field);
+    field_focus.give_back(app, app.palette.resume_field);
 }
 
 const is_touch = @import("builtin").abi.isAndroid() or @import("builtin").os.tag == .ios;

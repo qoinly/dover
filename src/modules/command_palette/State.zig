@@ -1,6 +1,7 @@
 const std = @import("std");
 const zigui = @import("zigui");
 const model = @import("../../model/root.zig");
+const field_focus = @import("../../core/widget/field_focus.zig");
 
 // Command-palette state. The query is app-owned, not a native text_input, so no focused
 // field swallows the arrow keys (see palette.zig).
@@ -43,12 +44,9 @@ query_len: usize = 0,
 // Backspace clears it, as in a native field.
 all_selected: bool = false,
 selected: usize = 0, // index into the flat item list (kbd highlight)
-// The field that had the keyboard when the palette opened (0 = none): dismissing the palette
-// without choosing anything gives it back.
-resume_input: u32 = 0,
-// Where the focused field's caret is, a byte offset into its text: noted every frame the
-// palette is closed, so it is the caret from just before the palette opened.
-resume_caret: usize = 0,
+// The field that had the keyboard when the palette opened: dismissing the palette without choosing
+// anything gives it back.
+resume_field: field_focus.Held = .{},
 scroll: zigui.ScrollState = .{},
 // Where the list and each row's cut URL were drawn last frame, for the full URL's tooltip. A
 // row whose URL shows whole leaves its rect empty.

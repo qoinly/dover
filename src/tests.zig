@@ -163,6 +163,7 @@ test {
     _ = @import("modules/workspaces/wait_dialog.zig");
     _ = @import("modules/workspaces/dropdown.zig");
     _ = @import("core/shell/empty_state.zig");
+    _ = @import("core/widget/field_focus.zig");
     _ = @import("core/shell/overlay.zig");
 
     // app shell

@@ -64,6 +64,7 @@ const clone_dialog = @import("../../modules/workspaces/clone_dialog.zig");
 const addon = @import("addon");
 const tabs = @import("../../modules/tabs/tabs.zig");
 const all_tabs = @import("../../modules/tabs/all_tabs.zig");
+const field_focus = @import("../widget/field_focus.zig");
 const workspace_dropdown = @import("../../modules/workspaces/dropdown.zig");
 const workspace_registry = @import("../../store/workspace_registry.zig");
 const tab_close_confirm = @import("../../modules/tabs/tab_close_confirm.zig");
@@ -82,9 +83,16 @@ pub fn view(f: *Frame, app: *App) ?*Node {
     // it) or a shortcut is being recorded (Escape cancels that).
     modal.begin(app.menu == .none and app.shortcut_capture == null);
     workspace_wait.on_top = false;
+    if (comptime !is_touch) field_focus.note_caret(app);
+    const reading = app.palette.open or app.menu != .none;
     const shown = chain(f, app);
     if (modal.escape_took) app.escape_spent = true;
-    return shown;
+    if (comptime is_touch) return shown;
+    if (shown != null or !reading) return shown;
+    // A key closed it in this frame. An editor below, focused all along, reads the same keys unless
+    // an overlay is up: this one is empty, and gone in the next frame.
+    zigui.request_redraw_after(0);
+    return zigui.col(.{}, &.{});
 }
 
 fn chain(f: *Frame, app: *App) ?*Node {

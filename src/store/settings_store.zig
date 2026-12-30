@@ -110,6 +110,7 @@ fn decode(doc: ast.Doc) Settings {
             if (keymap.parse(str)) |c| s.keymap.set(@field(keymap.Action, fld), c);
         }
     }
+    s.keymap.settle();
     std.debug.assert(s.theme_id.len > 0);
     return s;
 }
