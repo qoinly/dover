@@ -4,10 +4,13 @@
 // (session tabs and drafts, history, variant picks, the addon's own state).
 //
 // The registry is the record of what exists. A trash entry whose id is still registered means
-// a removal stopped part way (or an Undo did), so it is moved back instead of purged.
+// a removal stopped part way (or an Undo did), so it is moved back instead of purged, unless
+// the workspace was added again since: then both copies stay. One whose Undo was pressed carries
+// a note saying so, and is moved back and listed again.
 //
 // Only this device is touched. A synced copy on the server, or a git remote, keeps its data.
 const std = @import("std");
+const builtin = @import("builtin");
 const App = @import("../../app.zig").App;
 const collection_run = @import("../../net/collection_run.zig");
 const Sys = @import("../../platform/sys.zig").Sys;
@@ -32,6 +35,7 @@ const layout = @import("../../store/layout.zig");
 const TRASH = "trash";
 const FOLDER = "workspace"; // the workspace folder, inside trash/<id>
 const VARS = "vars.enc"; // its sealed variables, inside trash/<id>
+const WANTED = "wanted"; // inside trash/<id> once Undo was pressed: the name, NUL, the path
 
 // What Undo needs, one per toast slot so two quick removals each keep their own Undo.
 const Removed = struct {
@@ -312,6 +316,8 @@ fn remove_said(app: *App, id: []const u8, said: []const u8) void {
     const cwd = std.Io.Dir.cwd();
     const io = app.sys.io;
     const dir = trash_dir(app.sys, a, id) catch return fail(app, slot);
+    // With its folder gone, what the trash holds may be the only copy.
+    if (there(app.sys, slot.path_s()) != true) return fail(app, slot);
     cwd.deleteTree(io, dir) catch {}; // a leftover from an earlier removal of the same id
     cwd.createDirPath(io, dir) catch return fail(app, slot);
     const folder = std.fs.path.join(a, &.{ dir, FOLDER }) catch return fail(app, slot);
@@ -345,50 +351,156 @@ fn copy(dst: []u8, src: []const u8) usize {
     return n;
 }
 
-// The files and the list entry come back at once, whatever a sync is doing: a workspace that is
-// not listed at the next launch is deleted for good, and Dover may be closed at any time. Only
-// going back to it can wait, as any switch does.
+// The files and the list entry come back at once, whatever a sync is doing, as Dover may be
+// closed at any time. Only going back to it can wait, as any switch does.
 fn undo(ctx: ?*anyopaque) void {
     const slot: *Removed = @ptrCast(@alignCast(ctx.?));
     if (!slot.used) return;
     const app = slot.app orelse return;
+    // Cloned or synced again since: the one here now is in use, and newer.
+    if (app.registry.find(slot.id_s()) != null) {
+        slot.used = false;
+        return app.toast("That workspace is already back.", .default);
+    }
+    var arena = std.heap.ArenaAllocator.init(app.sys.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    want(app.sys, a, slot.id_s(), slot.name_s(), slot.path_s());
     // Offered again, so it is not lost with this toast.
     if (app.registry.len >= workspace_registry.MAX)
         return app.toast_action(switcher.FULL_MSG, .destructive, "Undo", undo, slot);
-    var arena = std.heap.ArenaAllocator.init(app.sys.gpa);
-    defer arena.deinit();
-    if (!restore(app.sys, arena.allocator(), slot.id_s(), slot.path_s())) {
+    if (!restore(app.sys, a, slot.id_s(), slot.path_s()))
         return app.toast_action("Couldn't bring it back.", .destructive, "Try Again", undo, slot);
-    }
     slot.used = false;
     app.registry.add(slot.id_s(), slot.name_s(), slot.path_s());
     std.debug.assert(app.registry.find(slot.id_s()) != null);
-    workspace_registry.save(app.sys, app.registry);
+    if (workspace_registry.saved(app.sys, app.registry)) empty_trash(app.sys, a, slot.id_s());
     if (slot.was_active) _ = switcher.switch_to(app, slot.id_s());
 }
 
-// Move a trashed workspace back to `path` (and its variables), then drop the trash entry.
+// Move a trashed workspace back to `path`, and its variables. All or nothing: when either can't
+// be moved, the trash keeps both. The caller lists it, then drops the trash entry, so stopping
+// at any point leaves a workspace that is listed or one the next launch picks up again.
 fn restore(sys: Sys, a: std.mem.Allocator, id: []const u8, path: []const u8) bool {
     const cwd = std.Io.Dir.cwd();
     const dir = trash_dir(sys, a, id) catch return false;
     const folder = std.fs.path.join(a, &.{ dir, FOLDER }) catch return false;
-    cwd.rename(folder, cwd, path, sys.io) catch return false;
-    if (vars_file(sys, a, id)) |v| {
-        const from = std.fs.path.join(a, &.{ dir, VARS }) catch "";
-        if (from.len > 0) cwd.rename(from, cwd, v, sys.io) catch |err| switch (err) {
-            error.FileNotFound => {}, // it had none
-            else => { // the trash holds the only copy: put the folder back and keep both
-                cwd.rename(path, cwd, folder, sys.io) catch {};
-                return false;
-            },
-        };
-    } else |_| {}
-    cwd.deleteTree(sys.io, dir) catch {};
+    const from = std.fs.path.join(a, &.{ dir, VARS }) catch return false;
+    const vars = vars_file(sys, a, id) catch return false;
+    const trashed = there(sys, from) orelse return false;
+    const live = there(sys, vars) orelse return false;
+    // A rename replaces what it lands on: those are the variables of the same workspace added
+    // again since, and newer.
+    if (trashed and live) return false;
+    if (std.fs.path.dirname(vars)) |parent| cwd.createDirPath(sys.io, parent) catch return false;
+    if (trashed) cwd.rename(from, cwd, vars, sys.io) catch return false;
+    cwd.rename(folder, cwd, path, sys.io) catch {
+        // An earlier try may have stopped right after this move.
+        if (there(sys, folder) == false and there(sys, path) == true) return true;
+        if (trashed) cwd.rename(vars, cwd, from, sys.io) catch {};
+        return false;
+    };
     return true;
 }
 
+// Null when it can't be told.
+fn there(sys: Sys, path: []const u8) ?bool {
+    std.Io.Dir.cwd().access(sys.io, path, .{}) catch |err| return switch (err) {
+        error.FileNotFound => false,
+        else => null,
+    };
+    return true;
+}
+
+fn empty_trash(sys: Sys, a: std.mem.Allocator, id: []const u8) void {
+    const dir = trash_dir(sys, a, id) catch return;
+    std.Io.Dir.cwd().deleteTree(sys.io, dir) catch {};
+}
+
+// Undo was pressed: until it is back, a launch tries again instead of deleting it.
+fn want(sys: Sys, a: std.mem.Allocator, id: []const u8, name: []const u8, path: []const u8) void {
+    if (wanted(sys, a, id) == .yes) return; // writing it again could cut it short
+    const dir = trash_dir(sys, a, id) catch return;
+    const file = std.fs.path.join(a, &.{ dir, WANTED }) catch return;
+    const text = std.mem.concat(a, u8, &.{ name, "\x00", path }) catch return;
+    std.Io.Dir.cwd().writeFile(sys.io, .{ .sub_path = file, .data = text }) catch {};
+}
+
+// `unclear`: there is a note, but it can't be read. Its workspace stays in the trash.
+const Wanted = union(enum) { no, unclear, yes: struct { name: []const u8, path: []const u8 } };
+
+fn wanted(sys: Sys, a: std.mem.Allocator, id: []const u8) Wanted {
+    const dir = trash_dir(sys, a, id) catch return .unclear;
+    const file = std.fs.path.join(a, &.{ dir, WANTED }) catch return .unclear;
+    const text = std.Io.Dir.cwd().readFileAlloc(sys.io, file, a, .limited(4096)) catch |err| return switch (err) {
+        error.FileNotFound => .no,
+        else => .unclear,
+    };
+    const cut = std.mem.indexOfScalar(u8, text, 0) orelse return .unclear;
+    const path = text[cut + 1 ..];
+    if (!std.fs.path.isAbsolute(path)) return .unclear;
+    return .{ .yes = .{ .name = text[0..cut], .path = path } };
+}
+
+test "a workspace comes back whole or stays in the trash, and a failed Undo is remembered" {
+    if (comptime builtin.os.tag == .windows) return error.SkipZigTest; // the environment block differs
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const home = try std.fmt.allocPrintSentinel(a, "DOVER_HOME={s}", .{root}, 0);
+    const env = [_:null]?[*:0]const u8{home.ptr};
+    const sys: Sys = .{ .gpa = std.testing.allocator, .io = io, .env = .{ .block = .{ .slice = &env } } };
+
+    const dir = try trash_dir(sys, a, "ws_a");
+    try std.testing.expect(std.mem.startsWith(u8, dir, root));
+    const cwd = std.Io.Dir.cwd();
+    const folder = try std.fs.path.join(a, &.{ dir, FOLDER });
+    const kept_vars = try std.fs.path.join(a, &.{ dir, VARS });
+    try cwd.createDirPath(io, folder);
+    try cwd.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ folder, "f" }), .data = "x" });
+    try cwd.writeFile(io, .{ .sub_path = kept_vars, .data = "sealed" });
+
+    // Something else is in its place: nothing moves.
+    const path = try std.fs.path.join(a, &.{ root, "ws" });
+    try cwd.createDirPath(io, try std.fs.path.join(a, &.{ path, "other" }));
+    try std.testing.expect(!restore(sys, a, "ws_a", path));
+    try cwd.access(io, kept_vars, .{});
+    try cwd.access(io, folder, .{});
+    try std.testing.expect(wanted(sys, a, "ws_a") == .no);
+    want(sys, a, "ws_a", "Payments\n", path);
+    const w = wanted(sys, a, "ws_a").yes;
+    try std.testing.expectEqualStrings("Payments\n", w.name);
+    try std.testing.expectEqualStrings(path, w.path);
+    want(sys, a, "ws_a", "Other", path);
+    try std.testing.expectEqualStrings("Payments\n", wanted(sys, a, "ws_a").yes.name);
+    const note = try std.fs.path.join(a, &.{ dir, WANTED });
+    try cwd.writeFile(io, .{ .sub_path = note, .data = "" }); // as a full disk may leave it
+    try std.testing.expect(wanted(sys, a, "ws_a") == .unclear);
+
+    // Added again since, with variables of its own: those stay as they are.
+    const free = try std.fs.path.join(a, &.{ root, "ws2" });
+    const live = try vars_file(sys, a, "ws_a");
+    try cwd.writeFile(io, .{ .sub_path = live, .data = "newer" });
+    try std.testing.expect(!restore(sys, a, "ws_a", path));
+    try std.testing.expect(!restore(sys, a, "ws_a", free));
+    try std.testing.expectEqualStrings("newer", try cwd.readFileAlloc(io, live, a, .limited(64)));
+    try std.testing.expectEqualStrings("sealed", try cwd.readFileAlloc(io, kept_vars, a, .limited(64)));
+    try cwd.deleteFile(io, live);
+
+    try std.testing.expect(restore(sys, a, "ws_a", free));
+    try cwd.access(io, try std.fs.path.join(a, &.{ free, "f" }), .{});
+    try std.testing.expectEqualStrings("sealed", try cwd.readFileAlloc(io, live, a, .limited(64)));
+    try std.testing.expect(restore(sys, a, "ws_a", free)); // stopped before the trash was emptied
+    empty_trash(sys, a, "ws_a");
+    try std.testing.expectError(error.FileNotFound, cwd.access(io, dir, .{}));
+}
+
 // At launch: purge every trash entry whose id is no longer registered, and move back any
-// whose id still is (a removal that stopped part way).
+// whose id still is (a removal that stopped part way) or whose Undo was pressed.
 pub fn purge(app: *App) void {
     var arena = std.heap.ArenaAllocator.init(app.sys.gpa);
     defer arena.deinit();
@@ -408,8 +520,19 @@ pub fn purge(app: *App) void {
     for (names.items) |name| {
         const id = fs_name.unescape(name); // a Windows device name is trashed escaped
         if (app.registry.find(id)) |i| {
-            _ = restore(app.sys, a, id, app.registry.entries[i].path.slice());
+            if (restore(app.sys, a, id, app.registry.entries[i].path.slice())) empty_trash(app.sys, a, id);
             continue;
+        }
+        switch (wanted(app.sys, a, id)) {
+            .no => {},
+            .unclear => continue,
+            .yes => |w| {
+                if (app.registry.len >= workspace_registry.MAX) continue;
+                if (!restore(app.sys, a, id, w.path)) continue;
+                app.registry.add(id, w.name, w.path);
+                if (workspace_registry.saved(app.sys, app.registry)) empty_trash(app.sys, a, id);
+                continue;
+            },
         }
         forget(app, a, id);
         const path = std.fs.path.join(a, &.{ root, name }) catch continue;

@@ -103,6 +103,7 @@ pub fn save_active(app: *App) void {
     // clear the dirty flag (else the next switch would re-persist a stale copy).
     draft_store.delete(app.sys, req.id);
     app.editors.loaded_dirty = false;
+    app.editors.last_flush_hash = app.editors.content_hash();
     app.active_dirty = false;
     app.workspace = app.store.workspace; // the reload swapped the arena
     app.toast("Request saved", .success);

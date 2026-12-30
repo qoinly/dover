@@ -139,7 +139,13 @@ fn parse_into(gpa: std.mem.Allocator, reg: *Registry, bytes: []const u8) !void {
 }
 
 pub fn save(sys: Sys, reg: *const Registry) void {
-    save_impl(sys, reg) catch {};
+    _ = saved(sys, reg);
+}
+
+// Whether the list is on disk now.
+pub fn saved(sys: Sys, reg: *const Registry) bool {
+    save_impl(sys, reg) catch return false;
+    return true;
 }
 
 fn save_impl(sys: Sys, reg: *const Registry) !void {

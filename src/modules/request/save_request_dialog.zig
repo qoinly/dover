@@ -47,6 +47,12 @@ pub const State = struct {
         @memcpy(self.sel_path[0..pn], path[0..pn]);
         self.sel_path_len = pn;
     }
+    // Another workspace is open: the destination picked in the last one means nothing here.
+    pub fn reset(self: *State) void {
+        self.open = false;
+        self.close_after = false;
+        self.clear_sel();
+    }
     fn clear_sel(self: *State) void {
         self.sel_id_len = 0;
         self.sel_path_len = 0;

@@ -150,7 +150,7 @@ pub fn tick(app: *App, now_s: f64) void {
     if (waits) {
         if (now_s - later_since > LATER_MAX_S) {
             end_wait();
-            return app.toast("The sync is taking long. Try again.", .destructive);
+            return app.toast("This is taking long. Try again.", .destructive);
         }
         const left = SHOWN_AFTER_S - (now_s - later_since);
         shown = left <= 0;
@@ -164,7 +164,7 @@ pub fn tick(app: *App, now_s: f64) void {
     const id = later_id[0..later_id_len];
     switch (kind) {
         .none => {},
-        .switch_to => if (switch_to(app, id) == .switched and after.len > 0) {
+        .switch_to => if (switch_to(app, id) == .switched and after.len > 0 and app.store.index.lookup(after) != null) {
             app.collections.select(after);
             tabs.open(app, after);
         },
@@ -263,8 +263,7 @@ fn reopen_active(app: *App, idx: usize) void {
     // These name a tab by its place in the strip, which is another workspace's from here on.
     app.close_menu();
     app.tab_close.open = false;
-    app.save_dialog.open = false;
-    app.save_dialog.close_after = false;
+    app.save_dialog.reset();
     app.collections = .{}; // the new tree has different ids; reset expand + select
     // A request id can repeat across trees, so drop the editor's loaded-tab memo:
     // the next ensure() must reseed from the new workspace, not skip on a false
