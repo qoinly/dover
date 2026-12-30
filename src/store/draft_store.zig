@@ -70,8 +70,8 @@ fn save_impl(sys: Sys, uid: []const u8, req: model.Request, base: ?u64, branch: 
     try write_atomic(sys, p, buf.items);
 }
 
-// Write through a temporary file and a rename, so a crash mid-write never leaves half a draft.
-fn write_atomic(sys: Sys, p: []const u8, data: []const u8) !void {
+// Write through a temporary file and a rename, so a crash mid-write never leaves half a file.
+pub fn write_atomic(sys: Sys, p: []const u8, data: []const u8) !void {
     var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
     const tmp = try std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{p});
     const cwd = std.Io.Dir.cwd();

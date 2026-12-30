@@ -4,6 +4,7 @@ const paths = @import("../platform/paths.zig");
 const reader = @import("toml/reader.zig");
 const ast = @import("toml/ast.zig");
 const Writer = @import("toml/writer.zig").Writer;
+const draft_store = @import("draft_store.zig");
 const workspace_registry = @import("workspace_registry.zig");
 
 // <state>/session.toml holds one bucket of open tabs and the active index per workspace, so a
@@ -56,7 +57,7 @@ fn save_impl(sys: Sys, workspace: []const u8, active_tab: usize, tabs: []const T
     }
     if (tabs.len > 0) try write_bucket(&w, .{ .workspace = workspace, .active_tab = active_tab, .tabs = tabs });
 
-    try std.Io.Dir.cwd().writeFile(sys.io, .{ .sub_path = path, .data = buf.items });
+    try draft_store.write_atomic(sys, path, buf.items);
 }
 
 fn write_bucket(w: *Writer, b: Bucket) !void {
@@ -97,6 +98,15 @@ fn load_impl(sys: Sys, arena: std.mem.Allocator) ![]const Bucket {
 pub fn bucket(sys: Sys, arena: std.mem.Allocator, workspace: []const u8) ?Bucket {
     for (load(sys, arena)) |b| if (std.mem.eql(u8, b.workspace, workspace)) return b;
     return null;
+}
+
+// Whether a workspace other than `except` lists the draft: all of them keep their drafts in one folder.
+pub fn lists_draft(buckets: []const Bucket, draft: []const u8, except: []const u8) bool {
+    for (buckets) |b| {
+        if (std.mem.eql(u8, b.workspace, except)) continue;
+        for (b.tabs) |t| if (t.draft and std.mem.eql(u8, t.id, draft)) return true;
+    }
+    return false;
 }
 
 // Group the flat `[[ws]]` (id + active_tab) and `[[tab]]` (ws-tagged) sections back

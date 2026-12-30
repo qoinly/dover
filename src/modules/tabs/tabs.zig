@@ -227,12 +227,16 @@ pub fn new_draft_seeded(app: *App, protocol: model.Protocol, start: DraftSeed) v
 }
 
 // Every workspace keeps its drafts in one folder, and only the open one's have moved `seq` along:
-// an id with a file there belongs to a draft of another.
+// an id with a file there belongs to a draft of another. So may one still listed without a file,
+// as after a crash, and removing that workspace deletes what it lists.
 fn next_draft_id(sys: Sys, seq: *u32, buf: []u8) ?[]const u8 {
+    var arena = std.heap.ArenaAllocator.init(sys.gpa);
+    defer arena.deinit();
+    const listed = session_store.load(sys, arena.allocator());
     for (0..DRAFT_IDS_TRIED) |_| {
         seq.* +%= 1;
         const id = std.fmt.bufPrint(buf, "draft-{d}", .{seq.*}) catch return null;
-        if (!draft_store.exists(sys, id)) return id;
+        if (!draft_store.exists(sys, id) and !session_store.lists_draft(listed, id, "")) return id;
     }
     return null;
 }
@@ -394,10 +398,11 @@ test "a new draft never takes the id of another workspace's draft" {
     defer std.Io.Dir.cwd().deleteTree(io, home) catch {};
     draft_store.save(sys, "draft-1", model.Request.blank);
     draft_store.save(sys, "draft-2", model.Request.blank);
+    session_store.save(sys, "ws_a", 0, &.{.{ .kind = .request, .id = "draft-3", .draft = true }}); // no file
     var seq: u32 = 0;
     var buf: [ID]u8 = undefined;
-    try std.testing.expectEqualStrings("draft-3", next_draft_id(sys, &seq, &buf).?);
-    try std.testing.expectEqual(@as(u32, 3), seq);
+    try std.testing.expectEqualStrings("draft-4", next_draft_id(sys, &seq, &buf).?);
+    try std.testing.expectEqual(@as(u32, 4), seq);
 }
 
 test "closing a tab keeps the active one, or hands over to the next, or the last" {
