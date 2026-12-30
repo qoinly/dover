@@ -69,7 +69,6 @@ var ask_id_len: usize = 0;
 
 // Why the workspace can't be removed right now, or null when it can.
 fn blocked(app: *App, id: []const u8) ?[]const u8 {
-    if (!app.store_ok) return "Workspaces are busy right now.";
     const i = app.registry.find(id) orelse return "That workspace is already gone.";
     if (app.registry.len < 2) return "This is your only workspace.";
     if (git.inside_larger_repo(app.sys, app.registry.entries[i].path.slice()))
@@ -251,6 +250,7 @@ test "a folder with its manifest alone and no variables file is bare, anything m
 // history and no tab with unsaved text. Read from the disk and the stores each time; any
 // doubt or read error says no. Never the workspace that is open.
 pub fn pristine(app: *App, id: []const u8) bool {
+    if (!app.store_ok) return false;
     if (blocked(app, id) != null) return false;
     const e = app.registry.entries[app.registry.find(id).?];
     var arena = std.heap.ArenaAllocator.init(app.sys.gpa);
@@ -303,11 +303,8 @@ fn remove_said(app: *App, id: []const u8, said: []const u8) void {
 
     // Step off it first, so its store and variables are closed before the files move.
     if (slot.was_active) {
-        const other = for (app.registry.entries[0..app.registry.len]) |*o| {
-            if (!o.id.eql(id)) break o.id.slice();
-        } else unreachable;
-        // Not .deferred: the busy check above already waited for any sync.
-        if (switcher.switch_to(app, other) != .switched) {
+        slot.was_active = app.store_ok; // Undo has nothing to go back to when it never opened
+        if (!switcher.step_off(app, id)) {
             slot.used = false;
             return app.toast("Couldn't switch away from it.", .destructive);
         }
@@ -542,9 +539,7 @@ pub fn purge(app: *App) void {
 
 // Drop what the other stores kept for a workspace that is gone for good.
 fn forget(app: *App, a: std.mem.Allocator, id: []const u8) void {
-    if (session_store.bucket(app.sys, a, id)) |b| {
-        for (b.tabs) |t| if (t.draft) draft_store.delete(app.sys, t.id);
-    }
+    forget_drafts(app.sys, a, id);
     session_store.save(app.sys, id, 0, &.{});
     app.history.clear_workspace(id);
     history_store.save(app.sys, &app.history);
@@ -553,6 +548,40 @@ fn forget(app: *App, a: std.mem.Allocator, id: []const u8) void {
     kept.forget_workspace(app, id);
     watch.forget_workspace(app, id);
     addon.workspace_removed(app, id);
+}
+
+// One another workspace lists too is that one's now.
+fn forget_drafts(sys: Sys, a: std.mem.Allocator, id: []const u8) void {
+    const buckets = session_store.load(sys, a);
+    for (buckets) |b| {
+        if (!std.mem.eql(u8, b.workspace, id)) continue;
+        for (b.tabs) |t| {
+            if (t.draft and !session_store.lists_draft(buckets, t.id, id)) draft_store.delete(sys, t.id);
+        }
+    }
+}
+
+test "a removed workspace takes its drafts along, but not one another workspace holds" {
+    if (comptime builtin.os.tag == .windows) return error.SkipZigTest; // the environment block differs
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const home = try std.fmt.allocPrintSentinel(a, "DOVER_HOME={s}", .{root}, 0);
+    const env = [_:null]?[*:0]const u8{home.ptr};
+    const sys: Sys = .{ .gpa = std.testing.allocator, .io = io, .env = .{ .block = .{ .slice = &env } } };
+    draft_store.save(sys, "draft-1", .blank);
+    draft_store.save(sys, "draft-2", .blank);
+    const moved: session_store.Tab = .{ .kind = .request, .id = "draft-1", .draft = true };
+    const own: session_store.Tab = .{ .kind = .request, .id = "draft-2", .draft = true };
+    session_store.save(sys, "ws_a", 0, &.{ moved, own });
+    session_store.save(sys, "ws_b", 0, &.{moved});
+    forget_drafts(sys, a, "ws_a");
+    try std.testing.expect(draft_store.exists(sys, "draft-1"));
+    try std.testing.expect(!draft_store.exists(sys, "draft-2"));
 }
 
 test "the trash and variables paths refuse an id that would climb out of the data dir" {
@@ -567,4 +596,38 @@ test "the trash and variables paths refuse an id that would climb out of the dat
         try std.testing.expectError(error.BadId, trash_dir(sys, arena.allocator(), bad));
         try std.testing.expectError(error.BadId, vars_file(sys, arena.allocator(), bad));
     }
+}
+
+test "a workspace that couldn't be opened can be removed, and nothing is dropped unasked meanwhile" {
+    if (comptime builtin.os.tag == .windows) return error.SkipZigTest; // the environment block differs
+    const gpa = std.testing.allocator;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var dirbuf: [64]u8 = undefined;
+    const root = @import("../../store/test_dir.zig").path(io, "dover-unopened", &dirbuf);
+    defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
+    var line: [256]u8 = undefined;
+    const home = try std.fmt.bufPrintSentinel(&line, "DOVER_HOME={s}", .{root}, 0);
+    // The folder is inside this repo, and one inside a larger repo is never removed.
+    const env = [_:null]?[*:0]const u8{ home.ptr, "GIT_DIR=/nowhere" };
+    const app = try gpa.create(App);
+    defer gpa.destroy(app);
+    app.* = .{};
+    app.sys = .{ .gpa = gpa, .io = io, .env = .{ .block = .{ .slice = &env } } };
+    var reg: workspace_registry.Registry = .{};
+    app.registry = &reg;
+    reg.add("ws_a", "Payments", "/nowhere/a");
+    reg.set_active("ws_a");
+    try std.testing.expectEqualStrings("This is your only workspace.", blocked(app, "ws_a").?);
+
+    var pathbuf: [128]u8 = undefined;
+    const folder = try std.fmt.bufPrint(&pathbuf, "{s}/ws_b", .{root});
+    try std.Io.Dir.cwd().createDirPath(io, folder);
+    var filebuf: [160]u8 = undefined;
+    const manifest = try std.fmt.bufPrint(&filebuf, "{s}/{s}", .{ folder, layout.workspace_file });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = manifest, .data = "id = \"ws_b\"\n" });
+    reg.add("ws_b", workspace_registry.first_name, folder);
+    try std.testing.expectEqual(null, blocked(app, "ws_a"));
+    try std.testing.expect(!pristine(app, "ws_b"));
+    app.store_ok = true;
+    try std.testing.expect(pristine(app, "ws_b")); // the open store alone made the difference
 }

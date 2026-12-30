@@ -30,8 +30,9 @@ pub fn offer(app: *App, text: []const u8, u: VarStore.Undo, id: []const u8, then
     app.toast_action(text, .default, "Undo", undo, slot);
 }
 
-fn retire(toasts: []zigui.ToastSlot, slot: *Slot) void {
-    for (toasts) |*t| if (t.active and t.action_ctx == @as(?*anyopaque, slot)) {
+// The button of a toast whose slot is about to be reused goes away.
+pub fn retire(toasts: []zigui.ToastSlot, slot: *anyopaque) void {
+    for (toasts) |*t| if (t.active and t.action_ctx == slot) {
         t.action = "";
         t.on_action = null;
         t.action_ctx = null;

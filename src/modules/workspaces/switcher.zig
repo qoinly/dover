@@ -12,6 +12,7 @@ const cookies = @import("../../net/http/cookies.zig");
 const addon = @import("addon");
 const zigui = @import("zigui");
 const removal = @import("removal.zig");
+const undo_toast = @import("../environments/undo_toast.zig");
 const fragment_store = @import("../../store/fragment_store.zig");
 const vars_recovery = @import("../../store/vars_recovery.zig");
 
@@ -239,20 +240,56 @@ fn note_previous(app: *App) void {
     previous_len = id.len;
 }
 
+// Remove is in the menu of the active workspace only, which one that fails to open doesn't become,
+// so the toast that says so offers it.
+const Unopened = struct { app: *App, id: [ids.SAFE_MAX]u8, len: usize };
+var unopened: [3]Unopened = undefined;
+var unopened_next: usize = 0;
+
+fn say_unopened(app: *App, e: *const workspace_registry.Entry) void {
+    const u = &unopened[unopened_next];
+    unopened_next = (unopened_next + 1) % unopened.len;
+    undo_toast.retire(&app.toasts, u);
+    const id = e.id.slice();
+    std.debug.assert(id.len <= u.id.len);
+    u.* = .{ .app = app, .id = undefined, .len = id.len };
+    @memcpy(u.id[0..id.len], id);
+    var buf: [160]u8 = undefined;
+    const said = std.fmt.bufPrint(&buf, "Couldn't open {s}", .{e.name.slice()}) catch "Couldn't open that workspace";
+    app.toast_action(said, .destructive, "Remove", remove_unopened, u);
+}
+
+fn remove_unopened(ctx: ?*anyopaque) void {
+    const u: *const Unopened = @ptrCast(@alignCast(ctx.?));
+    removal.ask(u.app, u.id[0..u.len]);
+}
+
+// Opens the first other workspace that can be, for one about to be removed. Those that can't are
+// passed in silence: their toasts would push out the one with Undo.
+pub fn step_off(app: *App, id: []const u8) bool {
+    std.debug.assert(!busy(app)); // the removal waited for it
+    if (run_blocks(app)) return false;
+    for (app.registry.entries[0..app.registry.len], 0..) |*o, i| {
+        if (!o.id.eql(id) and reopen(app, i)) return true;
+    }
+    return false;
+}
+
 fn reopen_active(app: *App, idx: usize) void {
-    const e = &app.registry.entries[idx];
     // A run's worker reads and writes this workspace's variables until it exits; switching
     // under it would hand it freed ones, or let its writes land in the next workspace.
     if (run_blocks(app)) return;
+    if (!reopen(app, idx)) say_unopened(app, &app.registry.entries[idx]);
+}
+
+fn reopen(app: *App, idx: usize) bool {
+    const e = &app.registry.entries[idx];
     // The outgoing workspace's tabs are saved first: both calls read the active workspace,
     // so they must run before set_active below.
     tabs.flush_editors(app);
     tabs.session_save(app);
 
-    app.store.reopen(e.path.slice()) catch {
-        app.toast("Couldn't open that workspace", .destructive);
-        return;
-    };
+    app.store.reopen(e.path.slice()) catch return false;
     var drafts: tabs.Drafts = .{};
     if (!app.store_ok) {
         drafts.take(app); // the workspace at startup failed to open
@@ -302,6 +339,28 @@ fn reopen_active(app: *App, idx: usize) void {
     app.nav_open_request = false;
     kept.sweep(app); // requests a sync deleted while this workspace was away
     workspace_registry.save(app.sys, app.registry);
+    return true;
+}
+
+test "every Remove on a toast is for the workspace the toast names" {
+    const gpa = std.testing.allocator;
+    const app = try gpa.create(App);
+    defer gpa.destroy(app);
+    app.* = .{};
+    var reg: workspace_registry.Registry = .{};
+    app.toast("Request saved", .success);
+    for ([_][]const u8{ "a", "b", "c", "d", "e" }) |id| {
+        reg.add(id, id, "/x");
+        say_unopened(app, &reg.entries[reg.len - 1]);
+    }
+    var buttons: usize = 0;
+    for (&app.toasts) |*t| {
+        const ctx = t.action_ctx orelse continue;
+        const slot: *const Unopened = @ptrCast(@alignCast(ctx));
+        try std.testing.expect(std.mem.endsWith(u8, t.text, slot.id[0..slot.len]));
+        buttons += 1;
+    }
+    try std.testing.expect(buttons > 0);
 }
 
 test "a full workspace list says so instead of a bare failure" {
