@@ -1172,9 +1172,8 @@ fn record_history(app: *App, s: *SendSlot, status: u16, ms: u32, tests: []const 
     for (tests) |c| fails += @intFromBool(!c.passed and !c.skipped);
     std.debug.assert(fails <= tests.len);
     const checks_failed: u16 = @intCast(@min(fails, std.math.maxInt(u16)));
-    const wsid = app.workspace_id();
     const url = s.hist_url();
-    app.history.record(wsid, s.hist_method, url, s.rid(), status, ms, s.sent_at, checks_failed);
+    app.history.record(s.ws(), s.hist_method, url, s.rid(), status, ms, s.sent_at, checks_failed);
     history_store.save(app.sys, &app.history);
 }
 
@@ -1234,7 +1233,7 @@ pub fn poll(app: *App) void {
                     rec.tests = out.tests;
                 };
             } else if (s.arena) |ar| {
-                ar.deinit(); // the tab was closed mid-send
+                ar.deinit(); // the tab was closed, or its workspace left, mid-send
                 app.sys.gpa.destroy(ar);
             }
             // Recorded once the checks have run (they land with the post stage above), so a
