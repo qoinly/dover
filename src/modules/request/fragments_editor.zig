@@ -46,6 +46,8 @@ pub const State = struct {
 
 pub fn open(app: *App) void {
     const rid = net_send.active_rid(app) orelse return;
+    // Closing writes the file back, into a folder this version could not read.
+    if (!app.store_ok) return app.toast("Fragments can't be edited while the workspace isn't open.", .destructive);
     const dir = app.store.collection_dir(rid) orelse app.store.root;
     const st = &app.fragments_editor;
     const dn = @min(dir.len, st.dir.len);

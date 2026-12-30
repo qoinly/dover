@@ -131,6 +131,10 @@ fn auth_hash(a: model.Auth) u64 {
 pub fn commit(app: *App) void {
     const s = &app.vars_panel.auth;
     if (s.id_len == 0 or s.hash() == s.base) return;
+    if (!app.store_ok) {
+        s.base = s.hash(); // nothing is saved until a workspace opens, as said at the start
+        return;
+    }
     const current = app.store.container_auth(s.scope_id()) orelse {
         s.base = s.hash(); // the scope is gone; its edit has nowhere to go
         return;

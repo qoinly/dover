@@ -24,9 +24,9 @@ const vars_recovery = @import("../../store/vars_recovery.zig");
 pub const Switch = enum { switched, deferred, refused };
 
 pub fn switch_to(app: *App, id: []const u8) Switch {
-    if (!app.store_ok) return .refused;
     const idx = app.registry.find(id) orelse return .refused;
-    if (app.registry.active_id.eql(id)) return .switched;
+    // The open workspace again, unless it is the one that failed to open: that is tried again.
+    if (app.store_ok and app.registry.active_id.eql(id)) return .switched;
     if (run_blocks(app)) return .refused;
     if (must_wait(app)) {
         later(app, .switch_to, id);
@@ -181,7 +181,6 @@ pub const FULL_MSG = std.fmt.comptimePrint(
 
 pub fn create(app: *App) void {
     std.debug.assert(app.registry.len <= workspace_registry.MAX);
-    if (!app.store_ok) return;
     if (app.registry.len >= workspace_registry.MAX) return app.toast(FULL_MSG, .destructive);
     if (run_blocks(app)) return; // before the folder exists, so none is left unopened
     if (must_wait(app)) return later(app, .create, "");
@@ -253,7 +252,8 @@ fn reopen_active(app: *App, idx: usize) void {
         app.toast("Couldn't open that workspace", .destructive);
         return;
     };
-    if (app.registry.active_entry()) |out| tabs.park_responses(app, out.id.slice());
+    if (app.store_ok) if (app.registry.active_entry()) |out| tabs.park_responses(app, out.id.slice());
+    app.store_ok = true; // it was false when the workspace at startup failed to open
     // As at startup: temp files a crash left beside this workspace's fragments libraries.
     fragment_store.sweep_temps(app.sys, app.store.root);
     // Fail closed: a failed VarStore.reopen keeps the old workspace's store alive, and serving
