@@ -243,9 +243,12 @@ pub fn setup(sys: Sys, state: *App, s: *Session) void {
             state.boot_warning = "Some workspace files couldn't be read and were skipped (see the log).";
     } else {
         // Reads find nothing; store_ok stays false, which refuses the writes.
-        const root = if (s.registry.active_entry()) |e| e.path.slice() else "";
-        s.store = .unopened(sys, root, state.workspace);
+        if (s.registry.active_entry()) |e| {
+            state.workspace_name = e.name.slice();
+            s.store = .unopened(sys, e.path.slice(), e.id.slice(), e.name.slice());
+        } else s.store = .unopened(sys, "", "", state.workspace_name);
         state.store = &s.store.?;
+        state.workspace = state.store.workspace;
     }
 
     // The variable store's key comes from the OS keychain. A failed open (no keychain, corrupt
@@ -477,8 +480,8 @@ fn setup_registry(sys: Sys, registry: *workspace_registry.Registry) ?[]const u8 
         };
         defer sys.gpa.free(personal);
         // The demo seed is a dev fixture (-Dseed, default only in Debug), but every first run
-        // needs a workspace: creating one in the UI is gated on store_ok, so a store-less boot
-        // would leave a clean release install stuck. Without the seed it is an empty one.
+        // needs a workspace, or nothing made in it could be saved. Without the seed it is an
+        // empty one.
         var idbuf: [ids.MAX]u8 = undefined;
         // A fresh id either way: a fixed one would be the same workspace on every install, and
         // a sync would take one install's workspace for another's.

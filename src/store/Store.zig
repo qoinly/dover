@@ -58,11 +58,19 @@ pub fn open(sys: Sys, root_dir: []const u8) !Store {
     return .{ .sys = sys, .arena = arena, .root = root, .workspace = ws, .index = index, .skipped = skipped };
 }
 
-// Stands in when the workspace at `root_dir` can't be opened: it shows `ws` and finds nothing by id,
-// so what draws the app need not ask whether there is a store. `reopen` makes it a real one.
-pub fn unopened(sys: Sys, root_dir: []const u8, ws: *const model.Workspace) Store {
+// Stands in when the workspace at `root_dir` can't be opened: one with its id and name and nothing in
+// it, so what draws the app need not ask whether there is a store. `reopen` makes it a real one.
+pub fn unopened(sys: Sys, root_dir: []const u8, id: []const u8, name: []const u8) Store {
+    const none: model.Workspace = .{ .id = "", .name = "" };
+    var arena: std.heap.ArenaAllocator = .init(sys.gpa);
+    const ws: *const model.Workspace = blk: {
+        const a = arena.allocator();
+        const w = a.create(model.Workspace) catch break :blk &none;
+        w.* = .{ .id = a.dupe(u8, id) catch "", .name = a.dupe(u8, name) catch "" };
+        break :blk w;
+    };
     const root: []const u8 = sys.gpa.dupe(u8, root_dir) catch "";
-    return .{ .sys = sys, .arena = .init(sys.gpa), .root = root, .workspace = ws, .index = .{} };
+    return .{ .sys = sys, .arena = arena, .root = root, .workspace = ws, .index = .{} };
 }
 
 // Rebuilds the snapshot from disk in a fresh arena, swapped in only on success, so a failed
@@ -2024,9 +2032,9 @@ test "boot: an empty repo bootstraps a fresh workspace that opens" {
 }
 
 test "a store that never opened finds nothing and refuses a write" {
-    const ws: model.Workspace = .{ .id = "w", .name = "W", .collections = &.{} };
-    var store: Store = .unopened(.{ .gpa = std.testing.allocator, .io = std.testing.io, .env = std.process.Environ.empty }, "/nowhere/w", &ws);
+    var store: Store = .unopened(.{ .gpa = std.testing.allocator, .io = std.testing.io, .env = std.process.Environ.empty }, "/nowhere/w", "w", "W");
     defer store.deinit();
+    try std.testing.expectEqualStrings("w", store.workspace.id);
     try std.testing.expectEqual(@as(usize, 0), (try store.place_of(std.testing.allocator, "r")).len);
     try std.testing.expect(store.container_auth("c") == null and store.inherited_auth("r") == null);
     try std.testing.expectError(error.NotFound, store.set_container_auth("c", .{}));

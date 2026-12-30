@@ -33,7 +33,7 @@ pub fn switch_to(app: *App, id: []const u8) Switch {
         return .deferred;
     }
     reopen_active(app, idx);
-    return if (app.registry.active_id.eql(id)) .switched else .refused;
+    return if (app.store_ok and app.registry.active_id.eql(id)) .switched else .refused;
 }
 
 // A collection run's worker reads and writes the open workspace's variables until it exits, so
@@ -188,6 +188,7 @@ pub fn create(app: *App) void {
     var name_buf: [32]u8 = undefined;
     const name = fresh_name(app, &name_buf);
     const repo = app.registry.repo.slice();
+    if (repo.len == 0) return app.toast("Couldn't create workspace", .destructive); // no data folder
     // create() marks the new one active, but the switch below still has the open one's tabs
     // and responses to put away under its own id.
     var was_buf: [ids.SAFE_MAX]u8 = undefined;
@@ -252,8 +253,11 @@ fn reopen_active(app: *App, idx: usize) void {
         app.toast("Couldn't open that workspace", .destructive);
         return;
     };
-    if (app.store_ok) if (app.registry.active_entry()) |out| tabs.park_responses(app, out.id.slice());
-    app.store_ok = true; // it was false when the workspace at startup failed to open
+    var drafts: tabs.Drafts = .{};
+    if (!app.store_ok) {
+        drafts.take(app); // the workspace at startup failed to open
+        app.store_ok = true;
+    } else if (app.registry.active_entry()) |out| tabs.park_responses(app, out.id.slice());
     // As at startup: temp files a crash left beside this workspace's fragments libraries.
     fragment_store.sweep_temps(app.sys, app.store.root);
     // Fail closed: a failed VarStore.reopen keeps the old workspace's store alive, and serving
@@ -292,6 +296,7 @@ fn reopen_active(app: *App, idx: usize) void {
     if (!tabs.restore_session(app)) {
         if (seed.is_demo(app.workspace)) tabs.seed_demo(app) else tabs.reset(app);
     }
+    drafts.put(app);
     // Restoring the tabs reopens them, which would drill a phone into one; a switch lands
     // on the new workspace's list instead.
     app.nav_open_request = false;

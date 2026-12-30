@@ -463,6 +463,32 @@ pub fn park_responses(app: *App, ws: []const u8) void {
     }
 }
 
+// The unsaved drafts of a strip about to go. A workspace that never opened keeps no list of its
+// tabs, so they move to the one that opens next.
+pub const Drafts = struct {
+    tabs: [MAX]struct { id: [ID]u8, len: usize, method: model.Method } = undefined,
+    n: usize = 0,
+
+    pub fn take(self: *Drafts, app: *App) void {
+        for (app.open_tabs[0..app.open_count]) |*t| {
+            t.free_response(app.sys.gpa);
+            if (t.kind != .request or !t.draft) continue;
+            const id = t.request_id();
+            const d = &self.tabs[self.n];
+            d.len = id.len;
+            d.method = t.draft_method;
+            @memcpy(d.id[0..id.len], id);
+            self.n += 1;
+        }
+        std.debug.assert(self.n <= app.open_count);
+    }
+    pub fn put(self: *const Drafts, app: *App) void {
+        if (self.n == 0) return;
+        for (self.tabs[0..self.n]) |*d| reopen_draft(app, d.id[0..d.len], d.method);
+        session_save(app);
+    }
+};
+
 pub fn reset(app: *App) void {
     app.open_count = 0;
     app.active_tab = 0;

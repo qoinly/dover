@@ -33,6 +33,8 @@ pub fn view(f: *Frame, app: *App) *Node {
     const bare = app.workspace.collections.len == 0;
     const said = if (is_touch)
         "No request open."
+    else if (!app.store_ok)
+        std.fmt.allocPrint(f.arena, "Couldn't open {s}", .{app.workspace_name}) catch ""
     else if (bare)
         std.fmt.allocPrint(f.arena, "{s} has no requests yet", .{app.workspace_name}) catch ""
     else
@@ -62,7 +64,9 @@ fn ways_on(f: *Frame, app: *App, bare: bool) *Node {
             zigui.col(.{ .height = 1, .bg = t.border }, &.{}),
         })) catch {};
     }
-    if (bare) {
+    if (!app.store_ok) {
+        // Nothing here to search or to import into.
+    } else if (bare) {
         kids.append(f.arena, way(f, app, .doc, "Import Collection", .import_collection, import_dialog.open)) catch {};
     } else {
         kids.append(f.arena, way(f, app, .search, "Search Requests", .palette, cmd_palette.open)) catch {};

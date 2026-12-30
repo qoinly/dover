@@ -186,11 +186,20 @@ fn divider(f: *Frame) *Node {
 
 fn current_card(f: *Frame, app: *App, id: []const u8, name: []const u8) *Node {
     const t = f.theme;
-    return zigui.row(.{ .cross = .center, .gap = .{ .px = 14 }, .pad = .{ .px = 20 } }, &.{
+    // One that couldn't be opened is tried again from its card.
+    const again: ?*Pick = if (app.store_ok) null else f.arena.create(Pick) catch null;
+    if (again) |p| p.* = .{ .app = app, .id = id };
+    return zigui.row(.{
+        .cross = .center,
+        .gap = .{ .px = 14 },
+        .pad = .{ .px = 20 },
+        .on_click = if (again != null) pick else null,
+        .click_ctx = again,
+    }, &.{
         avatar(f, id, name, 44),
         zigui.col(.{ .grow = 1, .min_width = 0, .gap = .{ .px = 2 } }, &.{
             zigui.text(name, .{ .size = 16, .weight = .semi_bold, .color = t.foreground, .truncate = true }),
-            zigui.text("Current workspace", .{ .size = 12, .color = t.muted_foreground }),
+            zigui.text(if (app.store_ok) "Current workspace" else "Couldn't be opened. Tap to try again.", .{ .size = 12, .color = t.muted_foreground }),
         }),
         card_btn(f, app, .pencil, "Rename workspace", t.muted_foreground, do_rename),
         if (app.registry.len > 1) card_btn(f, app, .trash, "Delete workspace", t.destructive, do_remove) else zigui.col(.{}, &.{}),
