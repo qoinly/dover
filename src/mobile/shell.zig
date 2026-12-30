@@ -40,6 +40,8 @@ const runner = @import("../modules/runner/runner.zig");
 const runner_screen = @import("runner_screen.zig");
 const net_send = @import("../net/send.zig");
 const empty_state = @import("../core/shell/empty_state.zig");
+const switcher = @import("../modules/workspaces/switcher.zig");
+const workspace_wait = @import("../modules/workspaces/wait_dialog.zig");
 const haptic = @import("haptic.zig");
 const launchpad = @import("launchpad.zig");
 const model = @import("../model/root.zig");
@@ -1593,6 +1595,7 @@ fn overlay_back(app: *App) bool {
 fn close_top_overlay(app: *App) void {
     if (!over_find(app) and search_open) return close_search(app); // the search screen has no find
     if (!over_find(app)) return find.close(app);
+    if (workspace_wait.on_top) return switcher.cancel_wait(app);
     if (app.menu_open()) {
         // A sheet slides away first and closes the menu when it has gone, as a tap outside does.
         if (overlay.sheet_shown(app)) return zigui.adaptive.sheet_dismiss(&overlay.sheet_state);

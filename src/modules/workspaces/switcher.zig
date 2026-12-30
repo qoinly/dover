@@ -66,12 +66,54 @@ fn must_wait(app: *App) bool {
 
 // One workspace action waiting for a sync to land (usually under a second, since any edit
 // starts an auto-sync). A newer request replaces an older one.
-pub const Later = enum { none, switch_to, create, remove, undo };
+pub const Later = enum { none, switch_to, create, remove };
 var later_kind: Later = .none;
 var later_id: [64]u8 = undefined;
 var later_id_len: usize = 0;
 var later_since: f64 = -1;
 const LATER_MAX_S: f64 = 15;
+
+// The wait gets a dialog (wait_dialog.zig) once it is long enough to notice: one that ends
+// before this would only flash it.
+const SHOWN_AFTER_S: f64 = 0.12;
+var shown = false;
+
+// What the wait is for, while there is one.
+pub fn waiting() Later {
+    return later_kind;
+}
+
+// Whether the wait's dialog is up.
+pub fn wait_shown() bool {
+    std.debug.assert(!shown or later_kind != .none);
+    return shown;
+}
+
+// The name of the workspace about to open, from the click on.
+pub fn opening(app: *App) ?[]const u8 {
+    return if (later_kind == .switch_to) waiting_name(app) else null;
+}
+
+pub fn opens(id: []const u8) bool {
+    return later_kind == .switch_to and std.mem.eql(u8, later_id[0..later_id_len], id);
+}
+
+pub fn waiting_name(app: *App) ?[]const u8 {
+    const idx = app.registry.find(later_id[0..later_id_len]) orelse return null;
+    std.debug.assert(idx < app.registry.len);
+    return app.registry.entries[idx].name.slice();
+}
+
+// Leave the workspaces as they are.
+pub fn cancel_wait(_: *App) void {
+    end_wait();
+}
+
+fn end_wait() void {
+    later_kind = .none;
+    after_len = 0;
+    shown = false;
+}
 
 pub fn later(app: *App, kind: Later, id: []const u8) void {
     _ = app;
@@ -79,6 +121,20 @@ pub fn later(app: *App, kind: Later, id: []const u8) void {
     later_id_len = @min(id.len, later_id.len);
     @memcpy(later_id[0..later_id_len], id[0..later_id_len]);
     later_since = -1; // stamped by the next tick, which has the clock
+    after_len = 0;
+    shown = false;
+}
+
+// The request to open once the waiting switch lands: a search hit in another workspace.
+var after_id: [ids.SAFE_MAX]u8 = undefined;
+var after_len: usize = 0;
+
+pub fn open_after(rid: []const u8) void {
+    std.debug.assert(later_kind == .switch_to);
+    std.debug.assert(rid.len > 0);
+    if (rid.len > after_id.len) return;
+    @memcpy(after_id[0..rid.len], rid);
+    after_len = rid.len;
 }
 
 // Run the waiting action once nothing holds the workspace. Called every frame.
@@ -89,24 +145,31 @@ pub fn tick(app: *App, now_s: f64) void {
     const waits = switch (later_kind) {
         .none => false,
         .switch_to, .create => must_wait(app),
-        .remove, .undo => busy(app),
+        .remove => busy(app),
     };
     if (waits) {
         if (now_s - later_since > LATER_MAX_S) {
-            later_kind = .none;
-            app.toast("The sync is taking long. Try again.", .destructive);
-        } else zigui.request_redraw_after(0.1);
+            end_wait();
+            return app.toast("The sync is taking long. Try again.", .destructive);
+        }
+        const left = SHOWN_AFTER_S - (now_s - later_since);
+        shown = left <= 0;
+        if (shown) app.close_menu(); // one opened since the click would hide under the dialog
+        zigui.request_redraw_after(if (left > 0) @min(left, 0.1) else 0.1);
         return;
     }
     const kind = later_kind;
-    later_kind = .none;
+    const after = after_id[0..after_len];
+    end_wait();
     const id = later_id[0..later_id_len];
     switch (kind) {
         .none => {},
-        .switch_to => _ = switch_to(app, id),
+        .switch_to => if (switch_to(app, id) == .switched and after.len > 0) {
+            app.collections.select(after);
+            tabs.open(app, after);
+        },
         .create => create(app),
         .remove => removal.remove(app, id),
-        .undo => removal.undo_last(app),
     }
 }
 
@@ -197,6 +260,11 @@ fn reopen_active(app: *App, idx: usize) void {
     app.sync.status = if (app.sync_method == .git) git.status(app.sys, e.path.slice()) else null;
     git_probe.warm(app); // whether its history came from elsewhere, answered before a send asks
     cookies.jar().clear(app.sys.gpa); // cookies are per-workspace: don't leak a session across
+    // These name a tab by its place in the strip, which is another workspace's from here on.
+    app.close_menu();
+    app.tab_close.open = false;
+    app.save_dialog.open = false;
+    app.save_dialog.close_after = false;
     app.collections = .{}; // the new tree has different ids; reset expand + select
     // A request id can repeat across trees, so drop the editor's loaded-tab memo:
     // the next ensure() must reseed from the new workspace, not skip on a false
@@ -228,4 +296,34 @@ test "a full workspace list says so instead of a bare failure" {
     try std.testing.expect(app.toasts[0].active);
     try std.testing.expectEqualStrings(FULL_MSG, app.toasts[0].text);
     try std.testing.expect(std.mem.indexOf(u8, FULL_MSG, std.fmt.comptimePrint("{d} workspaces", .{workspace_registry.MAX})) != null);
+}
+
+test "a waiting switch names its workspace until it is cancelled" {
+    const gpa = std.testing.allocator;
+    const app = try gpa.create(App);
+    defer gpa.destroy(app);
+    app.* = .{};
+    var reg: workspace_registry.Registry = .{};
+    app.registry = &reg;
+    reg.add("ws_a", "Payments", "/a");
+    defer end_wait();
+
+    try std.testing.expectEqual(null, opening(app));
+    later(app, .switch_to, "ws_a");
+    try std.testing.expectEqualStrings("Payments", opening(app).?);
+    try std.testing.expect(opens("ws_a") and !opens("ws_b"));
+    try std.testing.expect(!wait_shown()); // not before it has lasted
+    cancel_wait(app);
+    try std.testing.expectEqual(Later.none, waiting());
+    try std.testing.expectEqual(null, opening(app));
+
+    later(app, .remove, "ws_a");
+    try std.testing.expectEqual(null, opening(app)); // it is not about to open
+
+    // A search hit opens after its own switch only.
+    later(app, .switch_to, "ws_a");
+    open_after("req_1");
+    try std.testing.expectEqualStrings("req_1", after_id[0..after_len]);
+    later(app, .switch_to, "ws_a");
+    try std.testing.expectEqual(@as(usize, 0), after_len);
 }

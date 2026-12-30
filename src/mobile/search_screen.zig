@@ -172,12 +172,8 @@ fn on_hit(ctx: ?*anyopaque) void {
     std.debug.assert(h.entry.rid.len > 0);
     // The hit lives in the index, which the close frees: open first, then end the search.
     switch (search.open_entry(h.app, h.entry)) {
-        .switched => on_done(h.app),
-        // The switch waits on a save and lands by itself; the request is then a tap away.
-        .deferred => {
-            h.app.toast("Switching workspace. Open the request once it's there.", .default);
-            on_done(h.app);
-        },
+        // A deferred switch lands by itself and opens the request then.
+        .switched, .deferred => on_done(h.app),
         .refused => {}, // switch_to said why (a run holds this workspace) or the entry is gone
     }
 }

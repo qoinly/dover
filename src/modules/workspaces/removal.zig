@@ -328,6 +328,8 @@ fn remove_said(app: *App, id: []const u8, said: []const u8) void {
     } else |_| {}
 
     app.registry.remove(id);
+    // The entries after it moved up, and the name points into one.
+    if (app.registry.active_entry()) |now| app.workspace_name = now.name.slice();
     workspace_registry.save(app.sys, app.registry);
     app.toast_action(said, .default, "Undo", undo, slot);
 }
@@ -343,35 +345,24 @@ fn copy(dst: []u8, src: []const u8) usize {
     return n;
 }
 
-var undo_waiting: ?*Removed = null;
-
+// The files and the list entry come back at once, whatever a sync is doing: a workspace that is
+// not listed at the next launch is deleted for good, and Dover may be closed at any time. Only
+// going back to it can wait, as any switch does.
 fn undo(ctx: ?*anyopaque) void {
     const slot: *Removed = @ptrCast(@alignCast(ctx.?));
     if (!slot.used) return;
     const app = slot.app orelse return;
-    if (slot.was_active and switcher.run_blocks(app)) return; // it would switch back to it
-    if (switcher.busy(app)) {
-        undo_waiting = slot;
-        return switcher.later(app, .undo, "");
-    }
-    run_undo(app, slot);
-}
-
-// The Undo that waited for a sync to land.
-pub fn undo_last(app: *App) void {
-    const slot = undo_waiting orelse return;
-    undo_waiting = null;
-    if (slot.used) run_undo(app, slot);
-}
-
-fn run_undo(app: *App, slot: *Removed) void {
-    slot.used = false;
+    // Offered again, so it is not lost with this toast.
+    if (app.registry.len >= workspace_registry.MAX)
+        return app.toast_action(switcher.FULL_MSG, .destructive, "Undo", undo, slot);
     var arena = std.heap.ArenaAllocator.init(app.sys.gpa);
     defer arena.deinit();
     if (!restore(app.sys, arena.allocator(), slot.id_s(), slot.path_s())) {
-        return app.toast("Couldn't bring it back.", .destructive);
+        return app.toast_action("Couldn't bring it back.", .destructive, "Try Again", undo, slot);
     }
+    slot.used = false;
     app.registry.add(slot.id_s(), slot.name_s(), slot.path_s());
+    std.debug.assert(app.registry.find(slot.id_s()) != null);
     workspace_registry.save(app.sys, app.registry);
     if (slot.was_active) _ = switcher.switch_to(app, slot.id_s());
 }
@@ -383,7 +374,14 @@ fn restore(sys: Sys, a: std.mem.Allocator, id: []const u8, path: []const u8) boo
     const folder = std.fs.path.join(a, &.{ dir, FOLDER }) catch return false;
     cwd.rename(folder, cwd, path, sys.io) catch return false;
     if (vars_file(sys, a, id)) |v| {
-        if (std.fs.path.join(a, &.{ dir, VARS })) |from| cwd.rename(from, cwd, v, sys.io) catch {} else |_| {}
+        const from = std.fs.path.join(a, &.{ dir, VARS }) catch "";
+        if (from.len > 0) cwd.rename(from, cwd, v, sys.io) catch |err| switch (err) {
+            error.FileNotFound => {}, // it had none
+            else => { // the trash holds the only copy: put the folder back and keep both
+                cwd.rename(path, cwd, folder, sys.io) catch {};
+                return false;
+            },
+        };
     } else |_| {}
     cwd.deleteTree(sys.io, dir) catch {};
     return true;

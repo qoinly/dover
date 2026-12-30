@@ -1080,6 +1080,13 @@ pub const App = struct {
         return switcher_mod.switch_to(app, id);
     }
 
+    // Whether workspace `id` opens by itself once the sync it waits for lands (a switch that
+    // answered .deferred, and was not cancelled since).
+    pub fn workspace_opening(_: *App, id: []const u8) bool {
+        std.debug.assert(id.len > 0);
+        return switcher_mod.opens(id);
+    }
+
     // Removes the workspace this install started with when nobody ever put anything in it and
     // it is not the one open (to the trash, with Undo, like Remove). False when it was kept:
     // any doubt keeps it. For a caller that just brought the person's real workspaces here.
@@ -1640,7 +1647,11 @@ pub const App = struct {
 
     // Any dropdown, context menu, or modal is up (something is drawn over the body).
     pub fn overlay_active(app: *const App) bool {
-        return app.menu_open() or app.palette.open or app.save_dialog.open or app.save_example_dialog.open or app.share_image.open or
+        return app.menu_open() or app.dialog_open();
+    }
+
+    fn dialog_open(app: *const App) bool {
+        return app.palette.open or app.save_dialog.open or app.save_example_dialog.open or app.share_image.open or
             watch_sheet.is_open() or watch_modal.is_open() or
             app.import_dialog.open or app.import_values.open or app.settings.open or app.cookies_manager.open or
             app.history_view.open or app.env_manager.open or app.confirm.open or app.crud.rename_open or
@@ -1648,9 +1659,16 @@ pub const App = struct {
             app.file_prompt.open or app.branch_flow.ask_open or app.branch_flow.create_open or
             app.branch_flow.unsaved_open or app.branch_flow.unclean_open or app.remote_add.open or
             app.clone_dialog.open or app.legacy.step != .closed or app.variant_dialog.open or app.code_snippet.open or
-            app.export_dialog.open or app.dvex_dialog.open or
+            app.export_dialog.open or app.dvex_dialog.open or switcher_mod.wait_shown() or
             // The fragments editor as a dialog (as a page it is the body itself).
             (app.fragments_editor.open and !app.fragments_editor.as_page);
+    }
+
+    // A dialog covers the body. A right or middle press goes past a box that takes only left ones,
+    // so what lies under a dialog asks before it acts on one.
+    pub fn dialog_covers(app: *App) bool {
+        const addons = @hasDecl(addon_mod, "dialog_open") and addon_mod.dialog_open(app);
+        return app.dialog_open() or addons;
     }
 
     pub fn menu_open(app: *const App) bool {

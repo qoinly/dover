@@ -119,6 +119,7 @@ fn on_select(ctx: ?*anyopaque, index: usize) void {
 
 fn on_close(ctx: ?*anyopaque, index: usize) void {
     const app: *App = @ptrCast(@alignCast(ctx orelse return));
+    if (app.dialog_covers()) return;
     tabs.request_close(app, index);
 }
 
@@ -130,6 +131,7 @@ fn on_move(ctx: ?*anyopaque, from: usize, to: usize) void {
 // Right-click: open the tab context menu (close left/right/others) at the cursor.
 fn on_context(ctx: ?*anyopaque, index: usize, x: f32, y: f32) void {
     const app: *App = @ptrCast(@alignCast(ctx orelse return));
+    if (app.dialog_covers()) return;
     app.menu = .{ .tab = index };
     app.menu_state.reset();
     app.menu_anchor = .{ x, y, 0, 0 };

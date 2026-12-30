@@ -160,6 +160,7 @@ test {
     _ = @import("modules/workspaces/clone_dialog.zig");
     _ = @import("modules/workspaces/removal.zig");
     _ = @import("modules/workspaces/switcher.zig");
+    _ = @import("modules/workspaces/wait_dialog.zig");
     _ = @import("core/shell/overlay.zig");
 
     // app shell

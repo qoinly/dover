@@ -263,13 +263,14 @@ pub fn rank(a: std.mem.Allocator, app: *App, q: []const u8, max: usize) []const 
 }
 
 // Open a hit as a tab. One from another workspace switches to it first (the id copies into the
-// tab, so it outlives the index). Opens nothing unless that switch happened now (not refused,
-// nor deferred behind a busy save): the hit's id means nothing in the workspace still open.
+// tab, so it outlives the index). A switch that waits for a sync opens the hit when it lands:
+// its id means nothing in the workspace still open.
 pub fn open_entry(app: *App, e: *const Entry) switcher.Switch {
     std.debug.assert(e.rid.len > 0);
     const active_id = if (app.registry.active_entry()) |a| a.id.slice() else "";
     if (!std.mem.eql(u8, e.ws, active_id)) {
         const sw = switcher.switch_to(app, e.ws);
+        if (sw == .deferred) switcher.open_after(e.rid);
         if (sw != .switched) return sw;
     }
     app.collections.select(e.rid);

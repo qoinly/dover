@@ -46,6 +46,7 @@ const scope_screen = @import("../../mobile/scope_screen.zig");
 const removal = @import("../../modules/workspaces/removal.zig");
 const haptic = @import("../../mobile/haptic.zig"); // the touch sheets only (touch-gated callers)
 const switcher = @import("../../modules/workspaces/switcher.zig");
+const workspace_wait = @import("../../modules/workspaces/wait_dialog.zig");
 const environments = @import("../../modules/environments/environments.zig");
 const env_manager = @import("../../modules/environments/manager.zig");
 const dvex_dialog = @import("../../modules/environments/dvex_dialog.zig");
@@ -80,6 +81,7 @@ pub fn view(f: *Frame, app: *App) ?*Node {
     // Escape is the frame's dialog's to take unless a menu is open over it (the menu takes
     // it) or a shortcut is being recorded (Escape cancels that).
     modal.begin(app.menu == .none and app.shortcut_capture == null);
+    workspace_wait.on_top = false;
     const shown = chain(f, app);
     if (modal.escape_took) app.escape_spent = true;
     return shown;
@@ -137,6 +139,7 @@ fn chain(f: *Frame, app: *App) ?*Node {
         if (menu_view(f, app)) |m| return zigui.layers(&.{ modal_node, m });
         return modal_node;
     }
+    if (workspace_wait.view(f, app)) |n| return n;
     if (command_palette.view(f, app)) |n| return n;
     return menu_view(f, app);
 }

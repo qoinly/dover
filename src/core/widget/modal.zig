@@ -17,6 +17,10 @@ pub const Opts = struct {
     // Escape closes the dialog as a press outside it does (on_dismiss). A dialog that reads
     // Escape itself says no.
     escape: bool = true,
+    // A press outside leaves the card up: only Escape and its own buttons use on_dismiss.
+    sticky: bool = false,
+    // For a small card with no footer: it hardly shows on a dark theme without one.
+    border: bool = false,
 };
 
 // Set by the overlay before it builds the frame's dialog: whether Escape is the dialog's to
@@ -70,14 +74,15 @@ pub fn centered(f: *Frame, opts: Opts, card_children: []const *Node) *Node {
         top = .{ .dismiss = dismiss, .ctx = opts.ctx };
         if (escape_pressed()) _ = dismiss_top();
     };
-    // No border on the card: zigui has no child clip, so a footer's own bg would cover the
-    // border at the rounded corners. On a narrow screen the width shrinks to a 16px gutter.
+    // No border on a card with a footer: zigui has no child clip, so the footer's own bg would
+    // cover it at the rounded corners. On a narrow screen the width shrinks to a 16px gutter.
     const w = @min(opts.width, f.size.width - 32);
     const card = zigui.col(.{
         .width = w,
         .height = opts.height,
         .bg = t.popover,
         .radius = 12, // rounded-xl
+        .border = if (opts.border) t.border else null,
         .on_click = absorb,
         .click_ctx = opts.ctx,
     }, card_children);
@@ -86,7 +91,7 @@ pub fn centered(f: *Frame, opts: Opts, card_children: []const *Node) *Node {
         .cross = .center,
         .justify = .center,
         .bg = zigui.Rgba.init(0, 0, 0, 0.10), // bg-black/10; the backdrop-blur adds the rest of the separation
-        .on_click = opts.on_dismiss,
+        .on_click = if (opts.sticky) absorb else opts.on_dismiss,
         .click_ctx = opts.ctx,
     }, &.{
         // Lifts the card into the modal top layer, so it draws crisp over the frosted body

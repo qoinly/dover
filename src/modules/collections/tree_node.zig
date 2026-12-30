@@ -468,6 +468,7 @@ fn on_context(ctx: ?*anyopaque, x: f32, y: f32) void {
     const c: *Slot = @ptrCast(@alignCast(ctx.?));
     std.debug.assert(c.id_len > 0);
     std.debug.assert(x >= 0 and y >= 0);
+    if (c.app.dialog_covers()) return;
     c.app.menu_anchor = .{ x, y, 0, 0 };
     overlay.open_sidebar(c.app, c.kind, c.id());
 }

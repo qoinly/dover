@@ -10,6 +10,7 @@ const cmd_palette = @import("../../modules/command_palette/palette.zig");
 const settings_dialog = @import("../../modules/settings/dialog.zig");
 const environments = @import("../../modules/environments/environments.zig");
 const sync_mod = @import("../../modules/sync/sync.zig");
+const switcher = @import("../../modules/workspaces/switcher.zig");
 const branch_picker = @import("../../modules/sync/branch_picker.zig");
 const git_job = @import("../../modules/sync/git_job.zig");
 const fonts = @import("../theme/fonts.zig");
@@ -44,6 +45,7 @@ pub fn view(f: *Frame, app: *App) *Node {
 // A fixed width (search shown) pins the search to true window-centre; null = grow.
 fn left_group(width: ?f32, t: *const Theme, app: *App) *Node {
     const mut = t.muted_foreground;
+    const opening = switcher.opening(app); // named from the click on, while a sync finishes
     return zigui.row(.{
         .width = width,
         .grow = if (width == null) 1 else 0,
@@ -67,11 +69,11 @@ fn left_group(width: ?f32, t: *const Theme, app: *App) *Node {
             .on_click = zigui.on(App, overlay.open_workspace),
             .click_ctx = app,
         }, &.{
-            zigui.icon(.folder, .{ .size = 15, .color = mut }),
+            if (opening != null) zigui.spinner(6, mut) else zigui.icon(.folder, .{ .size = 15, .color = mut }),
             // truncate: a squeezed titlebar clips the name to one centered line with
             // an ellipsis instead of wrapping it past the chip; with room to spare
             // it stays at natural width.
-            zigui.text(app.workspace_name, .{ .size = 13, .weight = .semi_bold, .truncate = true }),
+            zigui.text(opening orelse app.workspace_name, .{ .size = 13, .weight = .semi_bold, .truncate = true }),
             zigui.icon(.chevron_down, .{ .size = 11, .color = mut }),
         }),
     });
