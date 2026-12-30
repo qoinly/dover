@@ -83,7 +83,9 @@ pub fn prepare(f: *Frame, app: *App, tab: model.Tab) void {
             ot.draft_method = app.editors.method;
             ot.draft_protocol = app.editors.protocol;
             ot.dirty = app.editors.has_content(); // a draft's "unsaved" = has typed content (drives close-confirm, not a dot)
-        } else ot.dirty = app.active_dirty;
+        } else if (tab.request != null) {
+            ot.dirty = app.active_dirty;
+        } // else deleted: edits it had are still in its working copy, so closing still asks
     }
     // Write the working copy as soon as the content changes, so a crash loses only the last edit
     // (an app killed rather than quit, as on Android, never reaches the exit flush). An edit

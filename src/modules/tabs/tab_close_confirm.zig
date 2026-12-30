@@ -28,8 +28,8 @@ fn dont_save(ctx: ?*anyopaque) void {
     tabs.close(app, i);
 }
 
-// Save: a saved tab persists in place and closes, or stays when it couldn't be saved; a draft needs a destination, so
-// open the picker with close_after set (it closes the tab once it commits).
+// Save: a saved tab persists in place and closes, or stays when it couldn't be saved. A draft
+// needs a destination, so open the picker with close_after set (it closes the tab once it commits).
 fn do_save(ctx: ?*anyopaque) void {
     const app: *App = @ptrCast(@alignCast(ctx.?));
     const i = app.tab_close.index;
@@ -39,7 +39,11 @@ fn do_save(ctx: ?*anyopaque) void {
     if (app.open_tabs[i].draft) {
         app.save_dialog.close_after = true;
         save_request_dialog.open(app);
-    } else if (save.saved_active(app)) tabs.close(app, i);
+        return;
+    }
+    const waited = app.save_queued.active; // said when it was asked for, not again
+    if (save.saved_active(app)) return tabs.close(app, i);
+    if (waited and app.save_queued.active) app.toast("Not closed: the save is waiting for Git to finish.", .default);
 }
 
 pub fn view(f: *Frame, app: *App) ?*Node {

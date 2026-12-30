@@ -33,6 +33,11 @@ pub const Queued = struct {
         q.base = base;
     }
 
+    // The tab closed, and its edits were saved or given up with it: nothing is left to save.
+    pub fn forget(q: *Queued, tab: []const u8) void {
+        if (std.mem.eql(u8, q.tab_buf[0..q.tab_len], tab)) q.active = false;
+    }
+
     // Whether the save still applies: the same tab, branch and stored version of the request.
     pub fn still(q: *const Queued, tab: []const u8, branch: []const u8, base: u64) bool {
         return std.mem.eql(u8, q.tab_buf[0..q.tab_len], tab) and
@@ -104,11 +109,18 @@ pub fn saved_active(app: *App) bool {
         app.toast("This draft was made against another version. Choose Keep Editing or Discard Draft first.", .default);
         return false;
     }
+    // A tab picked in this very frame is active before the editors hold it: they would write the
+    // tab before it into this one.
+    if (!std.mem.eql(u8, app.editors.loaded_tab(), tab.id)) {
+        app.toast("Not saved: the tab was still opening. Try again.", .destructive);
+        return false;
+    }
     const saved = app.editors.apply_to(req);
     app.store.update_request(saved) catch {
         app.toast("Couldn't save the request", .destructive);
         return false;
     };
+    app.save_queued.active = false; // one still waiting for Git would find nothing to save
     // Later edits count from the version just saved.
     app.editors.loaded_base = draft_store.request_hash(app.sys, saved);
     // The edits are in the store now, so this tab is clean: drop its working copy and
@@ -191,4 +203,32 @@ test "a queued save holds only for the same tab, branch and request version" {
     try std.testing.expect(!q.still("req-b", "main", 42));
     try std.testing.expect(!q.still("req-a", "topic", 42));
     try std.testing.expect(!q.still("req-a", "main", 43)); // the request itself changed
+}
+
+test "a save never writes the editors of one tab into another" {
+    const gpa = std.testing.allocator;
+    const app = try gpa.create(App);
+    defer gpa.destroy(app);
+    app.* = .{};
+    app.sys = .{ .gpa = gpa, .io = std.testing.io, .env = std.process.Environ.empty };
+    const editors = try gpa.create(@TypeOf(app.editors.*));
+    defer gpa.destroy(editors);
+    editors.* = .{};
+    @memcpy(editors.loaded_id[0..2], "r1");
+    editors.loaded_id_len = 2;
+    app.editors = editors;
+    app.store_ok = true;
+    const req = @import("../../model/root.zig").Request.blank;
+    app.tabs = &.{.{ .id = "r2", .kind = .request, .title = "", .request = &req }};
+    try std.testing.expect(!saved_active(app)); // the store isn't there to write to
+    try std.testing.expect(app.toasts[0].active);
+}
+
+test "a queued save goes with its tab" {
+    var q: Queued = .{};
+    q.set("req-a", "main", 1);
+    q.forget("req-b");
+    try std.testing.expect(q.active);
+    q.forget("req-a");
+    try std.testing.expect(!q.active);
 }

@@ -364,6 +364,7 @@ pub fn close(app: *App, index: usize) void {
     // unsaved-edit copy (a no-op if it has none). Closing discards unsaved edits.
     // forget_if_loaded first, so the next switch's outgoing-flush can't rewrite it.
     if (closing.kind == .request) {
+        app.save_queued.forget(closing.request_id());
         app.editors.forget_if_loaded(closing.request_id());
         draft_store.delete(app.sys, closing.request_id());
         app.open_tabs[index].free_response(app.sys.gpa); // drop the last send's result
