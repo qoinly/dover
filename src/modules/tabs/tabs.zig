@@ -506,16 +506,17 @@ fn is_open(app: *const App, id: []const u8) bool {
     return false;
 }
 
-// Closes the last tab that isn't a draft: what it shows is saved, a draft is only in its tab.
+// Closes the last tab that is neither a draft nor the active one. Its unsaved edits keep their copy
+// on disk; a draft is only in its tab.
 fn drop_saved(app: *App) bool {
     var i = app.open_count;
     while (i > 0) {
         i -= 1;
-        if (app.open_tabs[i].draft) continue;
+        if (app.open_tabs[i].draft or i == app.active_tab) continue;
         app.open_tabs[i].free_response(app.sys.gpa);
         std.mem.copyForwards(OpenTab, app.open_tabs[i .. app.open_count - 1], app.open_tabs[i + 1 .. app.open_count]);
         app.open_count -= 1;
-        if (app.active_tab > i or app.active_tab == app.open_count) app.active_tab -|= 1;
+        if (app.active_tab > i) app.active_tab -= 1;
         return true;
     }
     return false;
@@ -547,10 +548,13 @@ test "drafts move to another strip once each, and a saved tab makes room" {
     app.active_tab = MAX - 1;
     drafts.put(app);
     try std.testing.expectEqual(MAX, app.open_count);
-    try std.testing.expect(app.active_tab < app.open_count);
-    try std.testing.expectEqualStrings("s14", app.open_tabs[MAX - 2].request_id());
+    try std.testing.expectEqualStrings("s15", app.open_tabs[app.active_tab].request_id());
+    try std.testing.expectEqualStrings("s13", app.open_tabs[MAX - 3].request_id());
     try std.testing.expectEqualStrings("draft-2", app.open_tabs[MAX - 1].request_id());
     try std.testing.expect(app.open_tabs[MAX - 1].draft_protocol == .grpc);
+
+    for (app.open_tabs[0..MAX]) |*o| o.draft = true;
+    try std.testing.expect(!drop_saved(app));
 }
 
 pub fn reset(app: *App) void {
