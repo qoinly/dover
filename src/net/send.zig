@@ -1201,7 +1201,10 @@ pub fn poll(app: *App) void {
             const net_ms = rec.duration_ms;
             const status = rec.status_code; // read now: a closed tab's arena is freed below
             var landed = false; // on a tab: rec (and its tests) outlive this frame
-            if (find_tab(app, s.rid())) |ot| {
+            // Sent from another workspace: its scripts must not set variables in this one, where a
+            // draft moved here or a request with the same id would take the answer.
+            const here = std.mem.eql(u8, s.ws(), app.workspace_id());
+            if (if (here) find_tab(app, s.rid()) else null) |ot| {
                 landed = true;
                 ot.free_response(app.sys.gpa); // drop the previous run
                 ot.response = rec;
