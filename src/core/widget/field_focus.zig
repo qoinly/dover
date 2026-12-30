@@ -21,7 +21,17 @@ pub const Held = struct {
         addon: u32,
     } = .none,
     caret: usize = 0,
+    tab: u64 = 0, // the open tab then: every request tab has the same field ids
 };
+
+fn open_tab(app: *const App) u64 {
+    if (app.active_tab >= app.open_count) return 0;
+    const t = &app.open_tabs[app.active_tab];
+    var h = std.hash.Wyhash.init(1);
+    h.update(&.{ @backingInt(t.kind), @backingInt(t.scope_type), t.addon_surface });
+    h.update(t.request_id());
+    return h.final();
+}
 
 fn held(app: *App) Held {
     const vars = &app.vars_panel;
@@ -54,7 +64,10 @@ pub fn tick(f: *zigui.Frame, app: *App) void {
         return;
     }
     // One menu may hand over to another: what the first took is what goes back.
-    if (app.held_field.at == .none) app.held_field = held(app);
+    if (app.held_field.at == .none) {
+        app.held_field = held(app);
+        app.held_field.tab = open_tab(app);
+    }
     app.editors.focused_input = 0;
     app.vars_panel.focused = 0;
     if (app.vars_panel.auth.focused != 0) scope_auth.blur(app);
@@ -69,6 +82,7 @@ pub fn tick(f: *zigui.Frame, app: *App) void {
 pub fn give_back(app: *App) void {
     const h = app.held_field;
     app.held_field = .{};
+    if (h.tab != open_tab(app)) return; // closed or left from the menu
     const id = switch (h.at) {
         .none => return,
         .editor => |id| blk: {
