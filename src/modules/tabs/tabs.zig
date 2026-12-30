@@ -5,6 +5,7 @@ const Frame = zigui.Frame;
 const App = @import("../../app.zig").App;
 const model = @import("../../model/root.zig");
 const seed = @import("../../seed.zig");
+const Sys = @import("../../platform/sys.zig").Sys;
 const draft_store = @import("../../store/draft_store.zig");
 const session_store = @import("../../store/session_store.zig");
 const sse = @import("../../net/sse.zig");
@@ -209,9 +210,8 @@ pub const DraftSeed = struct { method: model.Method = .GET, url: []const u8 = ""
 // A fresh draft that starts with a method and URL, as reopening a sent request from history.
 pub fn new_draft_seeded(app: *App, protocol: model.Protocol, start: DraftSeed) void {
     if (app.open_count >= MAX) return tab_limit_toast(app);
-    app.draft_seq +%= 1;
     var buf: [ID]u8 = undefined;
-    const id = std.fmt.bufPrint(&buf, "draft-{d}", .{app.draft_seq}) catch return;
+    const id = next_draft_id(app.sys, &app.draft_seq, &buf) orelse return;
     app.open_tabs[app.open_count] = .{ .kind = .request, .draft = true, .draft_protocol = protocol };
     app.open_tabs[app.open_count].set(id);
     app.active_tab = app.open_count;
@@ -225,6 +225,18 @@ pub fn new_draft_seeded(app: *App, protocol: model.Protocol, start: DraftSeed) v
     session_save(app); // track the draft immediately, not just on clean exit
     reveal_end(app);
 }
+
+// Every workspace keeps its drafts in one folder, and only the open one's have moved `seq` along:
+// an id with a file there belongs to a draft of another.
+fn next_draft_id(sys: Sys, seq: *u32, buf: []u8) ?[]const u8 {
+    for (0..DRAFT_IDS_TRIED) |_| {
+        seq.* +%= 1;
+        const id = std.fmt.bufPrint(buf, "draft-{d}", .{seq.*}) catch return null;
+        if (!draft_store.exists(sys, id)) return id;
+    }
+    return null;
+}
+const DRAFT_IDS_TRIED = 1 << 16;
 
 // True when the active tab is an unsaved draft (Save should pick a destination).
 pub fn active_is_draft(app: *const App) bool {
@@ -368,6 +380,24 @@ pub fn active_after_close(active: usize, count: usize, index: usize) usize {
     if (active >= left) return left - 1;
     if (active > index) return active - 1;
     return active;
+}
+
+test "a new draft never takes the id of another workspace's draft" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // no environment block to hand a test on Windows
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var dirbuf: [64]u8 = undefined;
+    const home = @import("../../store/test_dir.zig").path(io, "dover-draft-ids", &dirbuf);
+    var line: [256]u8 = undefined;
+    const text = try std.fmt.bufPrintSentinel(&line, "DOVER_HOME={s}", .{home}, 0);
+    var block: [2]?[*:0]const u8 = .{ text.ptr, null };
+    const sys: Sys = .{ .gpa = std.testing.allocator, .io = io, .env = .{ .block = .{ .slice = block[0..1 :null] } } };
+    defer std.Io.Dir.cwd().deleteTree(io, home) catch {};
+    draft_store.save(sys, "draft-1", model.Request.blank);
+    draft_store.save(sys, "draft-2", model.Request.blank);
+    var seq: u32 = 0;
+    var buf: [ID]u8 = undefined;
+    try std.testing.expectEqualStrings("draft-3", next_draft_id(sys, &seq, &buf).?);
+    try std.testing.expectEqual(@as(u32, 3), seq);
 }
 
 test "closing a tab keeps the active one, or hands over to the next, or the last" {
