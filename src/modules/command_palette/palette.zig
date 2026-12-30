@@ -69,7 +69,7 @@ fn suggested(f: *Frame, app: *App) []const Item {
 const base_commands = [_]Item{
     .{ .icon = .plus, .label = "New request tab", .shortcut = .new_tab, .action = tabs.new_draft },
     .{ .icon = .clock, .label = "History", .action = history_view.open },
-    .{ .icon = .folder, .label = "Switch workspace", .shortcut = .switch_workspace, .action = if (is_touch) overlay.open_workspace else workspace_menu.open_from_palette },
+    .{ .icon = .folder, .label = "Switch workspace", .shortcut = .switch_workspace, .action = if (is_touch) overlay.open_workspace else workspace_menu.open_keyboard },
     .{ .icon = .folder_plus, .label = "Create workspace", .action = switcher.create },
     .{ .icon = .square_terminal, .label = "Run Collection", .action = runner.open_active },
     .{ .icon = .sun, .label = "Switch theme", .action = App.toggle_theme },
@@ -612,7 +612,6 @@ pub fn open(app: *App) void {
     app.palette.reset();
     // A menu left open under it would read the same keys once it closes.
     if (app.menu != .none) app.close_menu();
-    app.palette.resume_field = field_focus.held(app);
     app.palette.open = true;
     search.rebuild_index(app);
 }
@@ -696,7 +695,7 @@ fn run_entry(app: *App, e: *const State.Entry) void {
 // edited takes the keyboard back. A chosen row or command decides the focus itself.
 fn dismiss(app: *App) void {
     close(app);
-    field_focus.give_back(app, app.palette.resume_field);
+    field_focus.give_back(app);
 }
 
 const is_touch = @import("builtin").abi.isAndroid() or @import("builtin").os.tag == .ios;

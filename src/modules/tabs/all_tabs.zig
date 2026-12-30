@@ -125,7 +125,7 @@ fn row(f: *Frame, app: *App, tb: model.Tab, i: usize) *Node {
             zigui.text(tb.title, .{ .size = 13, .truncate = true, .color = if (active) t.accent_foreground else t.foreground }),
         }),
         dirty_dot(t, tb.dirty),
-        close_x(t, c),
+        close_x(f, tb.title, c),
     });
 }
 
@@ -137,7 +137,8 @@ fn dirty_dot(t: *const zigui.Theme, dirty: bool) *Node {
     } else &.{});
 }
 
-fn close_x(t: *const zigui.Theme, c: *Row) *Node {
+fn close_x(f: *Frame, title: []const u8, c: *Row) *Node {
+    const t = f.theme;
     return zigui.col(.{
         .width = 18,
         .height = 18,
@@ -147,6 +148,7 @@ fn close_x(t: *const zigui.Theme, c: *Row) *Node {
         .hover_bg = zigui.mix(t.popover, t.muted, 0.6),
         .on_click = close_one,
         .click_ctx = c,
+        .semantics = &.{ .label = std.fmt.allocPrint(f.arena, "Close {s}", .{title}) catch "Close tab" },
     }, &.{
         zigui.icon(.close, .{ .size = 12, .color = t.muted_foreground }),
     });

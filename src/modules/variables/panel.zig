@@ -505,6 +505,42 @@ fn load(app: *App, scope_type: model.Scope, scope_id: []const u8, variant_id: []
     s.focused = 0;
 }
 
+// A cell by its variable, as a sync can move the row while the cell is without the keyboard.
+pub const Cell = struct {
+    id: [ids.SAFE_MAX]u8 = undefined,
+    id_len: usize,
+    col: u32, // 0 the name, 1 the value
+
+    pub fn of(id: []const u8, col: u32) Cell {
+        std.debug.assert(id.len <= ids.SAFE_MAX and col < 2);
+        var c: Cell = .{ .id_len = id.len, .col = col };
+        @memcpy(c.id[0..id.len], id);
+        return c;
+    }
+    pub fn var_id(self: *const Cell) []const u8 {
+        return self.id[0..self.id_len];
+    }
+};
+
+pub fn focused_cell(app: *const App) ?Cell {
+    const s = &app.vars_panel;
+    if (s.focused < KEY_BASE) return null;
+    const at = s.focused - KEY_BASE;
+    if (at / 2 >= s.row_count) return null;
+    return .of(s.rows[at / 2].var_id(), at % 2);
+}
+
+// The cell's field id, or null when its variable is gone.
+pub fn focus_again(app: *App, c: Cell) ?u32 {
+    const s = &app.vars_panel;
+    for (s.rows[0..s.row_count], 0..) |*r, i| {
+        if (!std.mem.eql(u8, r.var_id(), c.var_id())) continue;
+        s.focused = KEY_BASE + @as(u32, @intCast(i)) * 2 + c.col;
+        return s.focused;
+    }
+    return null;
+}
+
 fn commit(app: *App) void {
     const s = &app.vars_panel;
     var_rows.commit(app.var_store, s.rows[0..s.row_count]);

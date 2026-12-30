@@ -89,8 +89,13 @@ pub fn view(f: *Frame, app: *App) ?*Node {
     if (modal.escape_took) app.escape_spent = true;
     if (comptime is_touch) return shown;
     if (shown != null or !reading) return shown;
-    // A key closed it in this frame. An editor below, focused all along, reads the same keys unless
-    // an overlay is up: this one is empty, and gone in the next frame.
+    // A menu whose last row went away draws nothing: it is closed, not open and out of sight.
+    if (app.menu != .none) app.close_menu();
+    if (app.palette.open) return null;
+    // Closed in this frame, mostly by a key. Neither the app's shortcuts nor an editor below,
+    // focused all along, may take that key too. An editor reads none under an overlay: this one is
+    // empty, and gone in the next frame.
+    app.escape_spent = true;
     zigui.request_redraw_after(0);
     return zigui.col(.{}, &.{});
 }

@@ -157,6 +157,22 @@ pub fn blur(app: *App) void {
     commit(app);
 }
 
+pub const Held = struct { id: u32, kind: model.Auth.Kind };
+
+pub fn hold(app: *const App) Held {
+    const s = &app.vars_panel.auth;
+    std.debug.assert(s.focused != 0);
+    return .{ .id = s.focused, .kind = s.kind };
+}
+
+// The field's id, or null when a sync changed the kind of auth: its form has other fields.
+pub fn focus_again(app: *App, h: Held) ?u32 {
+    const s = &app.vars_panel.auth;
+    if (s.kind != h.kind) return null;
+    s.focused = h.id;
+    return h.id;
+}
+
 // Once a frame: a field still focused while the form is no longer drawn (another tab, Back on
 // a phone) lets go, and its edit is written.
 pub fn frame_end(app: *App) void {

@@ -34,8 +34,6 @@ var selected: usize = 0; // among the rows of `pick_rows`
 var list_scroll: zigui.ScrollState = .{};
 var query_buf: [QUERY_MAX]u8 = undefined;
 var query_len: u32 = 0;
-// The field that had the keyboard: leaving without a choice gives it back.
-var resume_field: field_focus.Held = .{};
 // The key that opened the menu is still among this frame's presses: they are not for its rows.
 var fresh = false;
 
@@ -69,13 +67,11 @@ pub fn reset() void {
     list_scroll = .{};
     query_len = 0;
     selected = 0;
-    resume_field = .{};
     fresh = false;
     std.debug.assert(list_scroll.y == 0);
 }
 
 pub fn select_active(app: *App) void {
-    resume_field = field_focus.held(app);
     select_id(app, app.registry.active_id.slice());
 }
 
@@ -96,18 +92,10 @@ pub fn shortcut(app: *App) void {
     }
 }
 
-// The palette has had the keyboard: the field to give it back to is the one it took it from.
-pub fn open_from_palette(app: *App) void {
-    open_keyboard(app);
-    resume_field = app.palette.resume_field;
-}
-
 pub fn open_keyboard(app: *App) void {
-    const field = field_focus.held(app);
     reset();
     app.menu = .workspace;
     app.menu_state.reset();
-    resume_field = field;
     fresh = true;
     select_id(app, switcher.previous(app) orelse app.registry.active_id.slice());
 }
@@ -261,10 +249,11 @@ fn workspace_row(
     const fg = f.theme.popover_foreground;
     const active = app.registry.active_id.eql(e.id.slice());
     const check: []const *Node = &.{zigui.icon(.check, .{ .size = 13, .color = fg })};
-    const name = zigui.text(e.name.slice(), .{ .size = TEXT_SIZE, .color = fg, .truncate = true });
+    const label = if (e.name.slice().len > 0) e.name.slice() else e.id.slice();
+    const name = zigui.text(label, .{ .size = TEXT_SIZE, .color = fg, .truncate = true });
     return selectable(f, app, .{ .workspace = e }, on_select, .{
         .selected = sel,
-        .label = if (e.name.slice().len > 0) e.name.slice() else e.id.slice(),
+        .label = label,
     }, &.{
         lead_slot(if (active) check else &.{}),
         zigui.col(.{ .grow = 1, .min_width = 0 }, &.{name}),
@@ -408,8 +397,7 @@ fn no_match(t: *const zigui.Theme) *Node {
 // Without choosing anything (Escape, a press outside).
 fn dismiss(app: *App) void {
     app.close_menu();
-    field_focus.give_back(app, resume_field);
-    resume_field = .{};
+    field_focus.give_back(app);
 }
 
 fn handle_keys(app: *App, acts: Actions, on_select: OnSelect) void {
@@ -421,7 +409,11 @@ fn handle_keys(app: *App, acts: Actions, on_select: OnSelect) void {
         const rows = pick_rows(app, acts, &buf);
         if (selected >= rows.len) selected = rows.len -| 1;
         if (app.keymap.match(.switch_workspace, ev)) {
-            next_workspace(count_workspaces(rows));
+            const list = if (page == .list) rows else blk: {
+                turn_to(.list);
+                break :blk pick_rows(app, acts, &buf);
+            };
+            next_workspace(count_workspaces(list));
             continue;
         }
         switch (ev.code) {
@@ -446,7 +438,7 @@ fn handle_keys(app: *App, acts: Actions, on_select: OnSelect) void {
 
 // The shortcut again: on to the next workspace, round to the first after the last.
 fn next_workspace(n: usize) void {
-    if (page == .manage) turn_to(.list);
+    std.debug.assert(page == .list);
     if (n == 0) return;
     selected = if (selected + 1 < n) selected + 1 else 0;
     show_selected(n);
@@ -544,9 +536,9 @@ test "the shortcut pressed again walks the workspaces and comes round" {
     try std.testing.expectEqual(@as(usize, 2), selected);
     next_workspace(3);
     try std.testing.expectEqual(@as(usize, 0), selected);
-    turn_to(.manage);
+    turn_to(.list); // as from the second page
     next_workspace(3);
-    try std.testing.expect(page == .list and selected == 0);
+    try std.testing.expectEqual(@as(usize, 0), selected);
     next_workspace(0);
     try std.testing.expectEqual(@as(usize, 0), selected);
 }

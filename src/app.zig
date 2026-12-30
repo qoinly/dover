@@ -65,6 +65,7 @@ const Sys = @import("platform/sys.zig").Sys;
 const settings_store = @import("store/settings_store.zig");
 const keymap = @import("core/keymap.zig");
 const field_focus = @import("core/widget/field_focus.zig");
+const is_phone = builtin.abi.isAndroid() or builtin.os.tag == .ios;
 const pins_store = @import("store/pins_store.zig");
 const file_consent = @import("store/file_consent.zig");
 const file_prompt = @import("modules/request/file_prompt.zig");
@@ -134,7 +135,8 @@ pub const App = struct {
 
     // The workspace store (files on disk). Set in main once the store is open;
     // `workspace` below points into its arena-backed snapshot. `store_ok` gates
-    // every mutation so a failed store open degrades to read-only, not a crash.
+    // every mutation so a failed store open degrades to read-only, not a crash: `store` then
+    // stands in for it and finds nothing.
     store: *Store = undefined,
     store_ok: bool = false,
     crud: crud.State = .{},
@@ -358,6 +360,7 @@ pub const App = struct {
     escape_spent: bool = false,
     // The focused single-line field's caret, a byte offset (field_focus.zig).
     field_caret: usize = 0,
+    held_field: field_focus.Held = .{},
     menu_state: zigui.MenuState = .{},
     menu_anchor: [4]f32 = .{ 0, 0, 0, 0 },
     collections_add_rect: [4]f32 = .{ 0, 0, 0, 0 },
@@ -535,8 +538,8 @@ pub const App = struct {
         // so its native text field (a real view over the surface on macOS) stops
         // drawing over the overlay. Only focused_input, not the textareas (kit-drawn,
         // no native bleed), and not dialog fields (their own TextFields).
+        if (comptime !is_phone) field_focus.tick(app);
         if (app.overlay_active()) app.editors.focused_input = 0;
-        if (app.keyboard_taken()) field_focus.let_go(app);
         // Before the completion ticks, so a popup that opens this frame still sets its own.
         env_manager_dialog.keep_tab(&app.env_manager);
         // The fields the last frame built are the order Tab moves along in this one.
@@ -1649,14 +1652,14 @@ pub const App = struct {
         browser.open_html(app.sys, resp.body_text, resp.url);
     }
 
-    // Any dropdown, context menu, or modal is up (something is drawn over the body).
     // The palette or a menu that filters as you type reads the keys itself: a field in the body
     // still focused would keep them. Desktop only, as a phone's sheets have fields of their own.
     pub fn keyboard_taken(app: *const App) bool {
-        if (comptime builtin.abi.isAndroid() or builtin.os.tag == .ios) return false;
+        if (comptime is_phone) return false;
         return app.palette.open or app.menu == .workspace or app.menu == .branches;
     }
 
+    // Any dropdown, context menu, or modal is up (something is drawn over the body).
     pub fn overlay_active(app: *const App) bool {
         return app.menu_open() or app.dialog_open();
     }

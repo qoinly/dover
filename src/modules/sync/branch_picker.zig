@@ -6,6 +6,7 @@ const App = @import("../../app.zig").App;
 const fonts = @import("../../core/theme/fonts.zig");
 const refs = @import("refs.zig");
 const job = @import("branch_job.zig");
+const field_focus = @import("../../core/widget/field_focus.zig");
 const flow = @import("branch_flow.zig");
 
 // The branch picker: a card under the chip's branch half. Local branches first, then remote
@@ -62,6 +63,12 @@ pub fn open(app: *App) void {
 
 fn close(app: *App) void {
     app.close_menu();
+}
+
+// Without choosing anything (Escape, a press outside).
+fn dismiss(app: *App) void {
+    close(app);
+    field_focus.give_back(app);
 }
 
 fn workspace_key(app: *App) u64 {
@@ -131,7 +138,7 @@ pub fn view(f: *Frame, app: *App) ?*Node {
 
     const right = f.body.origin.x + f.body.size.width - EDGE;
     const x = @max(EDGE, @min(trigger[0], right - CARD_W));
-    return zigui.col(.{ .grow = 1, .on_click = zigui.on(App, close), .click_ctx = app }, &.{
+    return zigui.col(.{ .grow = 1, .on_click = zigui.on(App, dismiss), .click_ctx = app }, &.{
         zigui.col(.{ .height = top, .shrink = 0 }, &.{}),
         zigui.row(.{}, &.{ zigui.col(.{ .width = x, .shrink = 0 }, &.{}), card }),
     });
@@ -339,7 +346,7 @@ fn handle_keys(app: *App, rows: []const u16) void {
     for (zigui.key_presses()) |ev| {
         if (app.menu != .branches) return;
         switch (ev.code) {
-            .escape => return close(app),
+            .escape => return dismiss(app),
             .up => if (s.selected > 0) {
                 s.selected -= 1;
             },

@@ -161,6 +161,18 @@ pub fn pane_title(app: anytype, surface: u8) []const u8 {
     return "Addon";
 }
 
+// The one-line field with the keyboard in the addon's open pane, 0 when none has it. The app takes
+// it away (id 0) while a menu reads the keys, and gives it back after.
+pub fn focused_field(app: anytype, surface: u8) u32 {
+    _ = app;
+    _ = surface;
+    return 0;
+}
+pub fn focus_field(app: anytype, id: u32) void {
+    _ = app;
+    _ = id;
+}
+
 // The addon tab's strip icon for `surface`. Never rendered without an addon (no addon tab
 // opens); a placeholder keeps the seam type-complete.
 pub fn pane_icon(app: anytype, surface: u8) zigui.Icon {
