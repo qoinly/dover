@@ -89,7 +89,7 @@ pub fn view(f: *Frame, app: *App) *Node {
     }
     if (order and drop_at_end(.collection, ws)) kids.append(f.arena, drop_line(f)) catch {};
     if (app.workspace.collections.len == 0)
-        kids.append(f.arena, empty(f, "No collections yet")) catch {};
+        kids.append(f.arena, empty(f, if (app.store_ok) "No collections yet" else "Couldn't open this workspace")) catch {};
     return zigui.col(.{ .grow = 1, .pad = .{ .px = 12 }, .gap = .{ .px = 10 } }, kids.toOwnedSlice(f.arena) catch &.{});
 }
 

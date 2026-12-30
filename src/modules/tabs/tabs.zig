@@ -466,7 +466,7 @@ pub fn park_responses(app: *App, ws: []const u8) void {
 // The unsaved drafts of a strip about to go. A workspace that never opened keeps no list of its
 // tabs, so they move to the one that opens next.
 pub const Drafts = struct {
-    tabs: [MAX]struct { id: [ID]u8, len: usize, method: model.Method } = undefined,
+    tabs: [MAX]struct { id: [ID]u8, len: usize, method: model.Method, protocol: model.Protocol } = undefined,
     n: usize = 0,
 
     pub fn take(self: *Drafts, app: *App) void {
@@ -477,6 +477,7 @@ pub const Drafts = struct {
             const d = &self.tabs[self.n];
             d.len = id.len;
             d.method = t.draft_method;
+            d.protocol = t.draft_protocol;
             @memcpy(d.id[0..id.len], id);
             self.n += 1;
         }
@@ -484,10 +485,73 @@ pub const Drafts = struct {
     }
     pub fn put(self: *const Drafts, app: *App) void {
         if (self.n == 0) return;
-        for (self.tabs[0..self.n]) |*d| reopen_draft(app, d.id[0..d.len], d.method);
+        for (self.tabs[0..self.n]) |*d| {
+            const id = d.id[0..d.len];
+            if (is_open(app, id)) continue;
+            if (app.open_count == MAX and !drop_saved(app)) {
+                app.toast("Not every draft fit in the open tabs.", .destructive);
+                break;
+            }
+            reopen_draft(app, id, d.method);
+            app.open_tabs[app.open_count - 1].draft_protocol = d.protocol;
+        }
         session_save(app);
     }
 };
+
+fn is_open(app: *const App, id: []const u8) bool {
+    for (app.open_tabs[0..app.open_count]) |*t| {
+        if (t.kind == .request and std.mem.eql(u8, t.request_id(), id)) return true;
+    }
+    return false;
+}
+
+// Closes the last tab that isn't a draft: what it shows is saved, a draft is only in its tab.
+fn drop_saved(app: *App) bool {
+    var i = app.open_count;
+    while (i > 0) {
+        i -= 1;
+        if (app.open_tabs[i].draft) continue;
+        app.open_tabs[i].free_response(app.sys.gpa);
+        std.mem.copyForwards(OpenTab, app.open_tabs[i .. app.open_count - 1], app.open_tabs[i + 1 .. app.open_count]);
+        app.open_count -= 1;
+        if (app.active_tab > i or app.active_tab == app.open_count) app.active_tab -|= 1;
+        return true;
+    }
+    return false;
+}
+
+test "drafts move to another strip once each, and a saved tab makes room" {
+    const gpa = std.testing.allocator;
+    const app = try gpa.create(App);
+    defer gpa.destroy(app);
+    app.* = .{};
+    app.sys = .{ .gpa = gpa, .io = std.testing.io, .env = std.process.Environ.empty };
+    for ([_][]const u8{ "draft-1", "r", "draft-2" }, 0..) |id, i| {
+        app.open_tabs[i] = .{ .kind = .request, .draft = i != 1, .draft_protocol = .grpc };
+        app.open_tabs[i].set(id);
+    }
+    app.open_count = 3;
+    var drafts: Drafts = .{};
+    drafts.take(app);
+    try std.testing.expectEqual(@as(usize, 2), drafts.n);
+
+    for (app.open_tabs[0..MAX], 0..) |*t, i| {
+        var buf: [8]u8 = undefined;
+        t.* = .{ .kind = .request };
+        t.set(try std.fmt.bufPrint(&buf, "s{d}", .{i}));
+    }
+    app.open_tabs[0] = .{ .kind = .request, .draft = true };
+    app.open_tabs[0].set("draft-1");
+    app.open_count = MAX;
+    app.active_tab = MAX - 1;
+    drafts.put(app);
+    try std.testing.expectEqual(MAX, app.open_count);
+    try std.testing.expect(app.active_tab < app.open_count);
+    try std.testing.expectEqualStrings("s14", app.open_tabs[MAX - 2].request_id());
+    try std.testing.expectEqualStrings("draft-2", app.open_tabs[MAX - 1].request_id());
+    try std.testing.expect(app.open_tabs[MAX - 1].draft_protocol == .grpc);
+}
 
 pub fn reset(app: *App) void {
     app.open_count = 0;

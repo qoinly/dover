@@ -113,6 +113,10 @@ fn held_preview(f: *Frame, app: *App) ?*Node {
 pub fn root(f: *Frame, app: *App, nav: *zigui.NavStack) *Node {
     _ = app.collections.take_reveal(); // the cards' open request; this list has no cards
     const cols = app.workspace.collections;
+    if (!app.store_ok) {
+        const said = std.fmt.allocPrint(f.arena, "Couldn't open {s}", .{app.workspace_name}) catch "Couldn't open the workspace";
+        return empty(f, said, "Try it again from the list of workspaces.");
+    }
     if (cols.len == 0) return empty(f, "No collections yet", "Tap + to make one, or import one.");
     var sections: std.ArrayList(*Node) = .empty;
     const recent = recent_section(f, app, nav);
