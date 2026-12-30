@@ -121,7 +121,8 @@ fn dirty(app: *App) bool {
 pub fn unsaved_tabs(app: *const App) usize {
     var n: usize = 0;
     for (app.open_tabs[0..app.open_count]) |*t| {
-        if (t.kind == .request and !t.draft and t.dirty) n += 1;
+        if (t.kind != .request or t.draft or !t.dirty) continue;
+        if (app.store.index.lookup(t.request_id()) != null) n += 1; // a deleted one can't be saved
     }
     return n;
 }

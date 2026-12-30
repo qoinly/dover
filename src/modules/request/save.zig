@@ -120,7 +120,7 @@ pub fn saved_active(app: *App) bool {
         app.toast("Couldn't save the request", .destructive);
         return false;
     };
-    app.save_queued.active = false; // one still waiting for Git would find nothing to save
+    app.save_queued.forget(tab.id); // still waiting for Git, it would find nothing to save
     // Later edits count from the version just saved.
     app.editors.loaded_base = draft_store.request_hash(app.sys, saved);
     // The edits are in the store now, so this tab is clean: drop its working copy and

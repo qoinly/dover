@@ -43,7 +43,7 @@ fn do_save(ctx: ?*anyopaque) void {
     }
     const waited = app.save_queued.active; // said when it was asked for, not again
     if (save.saved_active(app)) return tabs.close(app, i);
-    if (waited and app.save_queued.active) app.toast("Not closed: the save is waiting for Git to finish.", .default);
+    if (waited and app.sync_busy()) app.toast("Not closed: the save is waiting for Git to finish.", .default);
 }
 
 pub fn view(f: *Frame, app: *App) ?*Node {
