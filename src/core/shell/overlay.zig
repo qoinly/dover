@@ -954,7 +954,7 @@ fn workspace_actions(f: *Frame, app: *App) workspace_dropdown.Actions {
     items.append(f.arena, .{ .kind = .item, .id = "ws-rename", .label = "Rename Workspace", .icon = .pencil }) catch {};
     items.append(f.arena, .{ .kind = .item, .id = "ws-vars", .label = "Workspace Variables", .icon = .layers }) catch {};
     items.append(f.arena, .{ .kind = .item, .id = "ws-import", .label = "Import Collection", .icon = .doc }) catch {};
-    items.append(f.arena, .{ .kind = .item, .id = "ws-export", .label = "Export workspace", .icon = .arrow_down_to_line }) catch {};
+    items.append(f.arena, .{ .kind = .item, .id = "ws-export", .label = "Export Workspace", .icon = .arrow_down_to_line }) catch {};
     addon.workspace_menu(f, app, &items);
     items.append(f.arena, .{ .kind = .separator }) catch {};
     // The only workspace can't go, so it isn't offered.
