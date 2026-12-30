@@ -218,6 +218,8 @@ test {
     _ = @import("modules/collections/import_dialog.zig");
     _ = @import("modules/command_palette/State.zig");
     _ = @import("modules/request/save.zig");
+    _ = @import("modules/request/save_request_dialog.zig");
+    _ = @import("modules/tabs/tab_close_confirm.zig");
     _ = @import("modules/sync/branch_flow.zig");
     _ = @import("modules/sync/sync.zig");
     _ = @import("modules/tabs/tabs.zig");

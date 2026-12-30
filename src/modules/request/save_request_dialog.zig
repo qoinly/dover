@@ -133,9 +133,15 @@ pub fn open_shortcut(app: *App) void {
     }
 }
 
+const NOT_OPEN = "Not saved: this workspace couldn't be opened. Switch to or create another before closing Dover to keep the draft.";
+
 // Open + seed the name to "Untitled Request", and default the destination to the
 // tree's selected container (or the first collection) so Save works without a pick.
 pub fn open(app: *App) void {
+    if (!app.store_ok) {
+        app.save_dialog.close_after = false; // the draft's tab stays
+        return app.toast(NOT_OPEN, .destructive);
+    }
     app.save_dialog.open = true;
     app.save_dialog.focus = NAME_ID;
     app.save_dialog.enter_ms = 0;
@@ -381,4 +387,16 @@ fn footer(f: *Frame, app: *App) *Node {
 
 fn divider(t: *const zigui.Theme) *Node {
     return zigui.col(.{ .height = 1, .bg = t.border }, &.{});
+}
+
+test "a draft in a workspace that couldn't be opened stays, and Save says why" {
+    const gpa = std.testing.allocator;
+    const app = try gpa.create(App);
+    defer gpa.destroy(app);
+    app.* = .{};
+    app.tabs = &.{.{ .id = "draft-1", .kind = .request, .title = "", .draft = true }};
+    app.save_dialog.close_after = true;
+    @import("save.zig").save_active(app);
+    try std.testing.expect(!app.save_dialog.open and !app.save_dialog.close_after);
+    try std.testing.expectEqualStrings(NOT_OPEN, app.toasts[0].text);
 }

@@ -74,28 +74,40 @@ fn where(app: *App) struct { tab: []const u8, branch: []const u8, base: u64 } {
 }
 
 pub fn save_active(app: *App) void {
-    if (!app.store_ok or app.active_tab >= app.tabs.len) return;
+    _ = saved_active(app);
+}
+
+// Whether the edits are in the store now. When they are not, their tab is all that has them.
+pub fn saved_active(app: *App) bool {
+    if (app.active_tab >= app.tabs.len) return false;
     const tab = app.tabs[app.active_tab];
-    if (tab.kind != .request) return;
-    if (tab.draft) return save_request_dialog.open(app); // an unsaved draft: pick a destination
-    const req = tab.request orelse return; // unavailable (deleted): nothing to save
+    if (tab.kind != .request) return false;
+    if (tab.draft) {
+        save_request_dialog.open(app); // an unsaved draft: pick a destination
+        return false;
+    }
+    if (!app.store_ok) return false;
+    const req = tab.request orelse {
+        app.toast("Not saved: this request was deleted.", .destructive);
+        return false;
+    };
     // Git is rewriting the tree (a sync, a branch switch): save once it is done, never into
     // the middle of it.
     if (app.sync_busy()) {
         if (!app.save_queued.active) app.toast("Saving as soon as Git finishes", .default);
         const w = where(app);
         app.save_queued.set(w.tab, w.branch, w.base);
-        return;
+        return false;
     }
     // A draft made against another version waits for its banner's answer.
     if (app.editors.loaded_stale) {
         app.toast("This draft was made against another version. Choose Keep Editing or Discard Draft first.", .default);
-        return;
+        return false;
     }
     const saved = app.editors.apply_to(req);
     app.store.update_request(saved) catch {
         app.toast("Couldn't save the request", .destructive);
-        return;
+        return false;
     };
     // Later edits count from the version just saved.
     app.editors.loaded_base = draft_store.request_hash(app.sys, saved);
@@ -109,6 +121,7 @@ pub fn save_active(app: *App) void {
     app.toast("Request saved", .success);
     addon.after_save(app);
     sync_mod.refresh(app); // the save dirtied the tree; reflect it on the chip
+    return true;
 }
 
 // Cmd+S: save the active tab. A saved request updates in place; a draft opens the

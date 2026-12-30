@@ -28,7 +28,7 @@ fn dont_save(ctx: ?*anyopaque) void {
     tabs.close(app, i);
 }
 
-// Save: a saved tab persists in place and closes; a draft needs a destination, so
+// Save: a saved tab persists in place and closes, or stays when it couldn't be saved; a draft needs a destination, so
 // open the picker with close_after set (it closes the tab once it commits).
 fn do_save(ctx: ?*anyopaque) void {
     const app: *App = @ptrCast(@alignCast(ctx.?));
@@ -39,10 +39,7 @@ fn do_save(ctx: ?*anyopaque) void {
     if (app.open_tabs[i].draft) {
         app.save_dialog.close_after = true;
         save_request_dialog.open(app);
-    } else {
-        save.save_active(app);
-        tabs.close(app, i);
-    }
+    } else if (save.saved_active(app)) tabs.close(app, i);
 }
 
 pub fn view(f: *Frame, app: *App) ?*Node {
@@ -82,4 +79,21 @@ pub fn view(f: *Frame, app: *App) ?*Node {
         },
         .on_dismiss = dismiss,
     });
+}
+
+test "a tab whose edits couldn't be saved stays open" {
+    const gpa = std.testing.allocator;
+    const app = try gpa.create(App);
+    defer gpa.destroy(app);
+    app.* = .{};
+    app.sys = .{ .gpa = gpa, .io = std.testing.io, .env = std.process.Environ.empty };
+    app.store_ok = true;
+    app.open_tabs[0] = .{ .kind = .request, .dirty = true };
+    app.open_tabs[0].set("r1");
+    app.open_count = 1;
+    app.tabs = &.{.{ .id = "r1", .kind = .request, .title = "" }}; // deleted meanwhile
+    app.tab_close = .{ .open = true, .index = 0 };
+    do_save(app);
+    try std.testing.expectEqual(@as(usize, 1), app.open_count);
+    try std.testing.expect(!app.tab_close.open and app.toasts[0].active);
 }
